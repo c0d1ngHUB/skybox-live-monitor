@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -59,6 +60,14 @@ def pg0_home() -> Path:
     return Path(os.environ.get("PG0_HOME") or Path.home() / ".pg0")
 
 
+def _plain_database_name(value: object) -> str | None:
+    # psql -d also accepts conninfo, whose settings would override -h/-p/-U.
+    # Only pass plain pg0 database names, never a connection string or URI.
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", value):
+        return value
+    return None
+
+
 def connection(instance: str = INSTANCE, home: Path | None = None) -> Connection | None:
     """The pg0 instance's connection details, or None when they cannot be found."""
     path = (home or pg0_home()) / "instances" / instance / "instance.json"
@@ -68,14 +77,14 @@ def connection(instance: str = INSTANCE, home: Path | None = None) -> Connection
         return None
     if not isinstance(data, dict):
         return None
-    port, user, database, password = (data.get(key) for key in ("port", "username", "database", "password"))
+    port, user, password = (data.get(key) for key in ("port", "username", "password"))
+    database = _plain_database_name(data.get("database"))
     if (
         type(port) is not int
         or not 0 < port < 65536
         or not isinstance(user, str)
         or not user
-        or not isinstance(database, str)
-        or not database
+        or database is None
         or not isinstance(password, str)
     ):
         return None
@@ -123,10 +132,13 @@ def query_json(
     conn = conn or connection()
     if conn is None:
         return None, UNCONFIGURED
+    database = _plain_database_name(conn.database)
+    if database is None:
+        return None, UNCONFIGURED
     script = snapshot_script(statement)
     command = [
         conn.psql, "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1",
-        "-h", HOST, "-p", str(conn.port), "-U", conn.user, "-d", conn.database,
+        "-h", HOST, "-p", str(conn.port), "-U", conn.user, "-d", database,
         "-v", f"schema={SCHEMA}",
     ]
     for name, value in variables.items():

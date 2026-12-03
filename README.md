@@ -112,8 +112,10 @@ Memory figures use one unit family everywhere (GiB / MiB).
   helpers read the embedded pg0 instance's connection details from
   `~/.pg0/instances/hindsight-embed-hermes/instance.json` at run time
   (`HINDSIGHT_PG0_INSTANCE`, `PG0_HOME`, `HINDSIGHT_DB_SCHEMA`, `SKYBOX_PSQL`
-  override), contact `127.0.0.1` only, pass the password to `psql` through its
-  environment only, and run read-only sessions with a statement timeout. The
+  override). The helpers accept a plain database name (letters, digits, `_`,
+  `-`, and `.`, starting with an ASCII letter, digit, or `_`), not a connection
+  string or URI. They contact `127.0.0.1` only, pass the password to `psql` through
+  its environment only, and run read-only sessions with a statement timeout. The
   snapshot tests (`tests/test_hindsight_db.py`) start a throwaway PostgreSQL and
   commit concurrent writes in the middle of the helpers' statement; CI sets
   `SKYBOX_REQUIRE_PG=1` so they cannot silently skip.
@@ -127,7 +129,8 @@ Memory figures use one unit family everywhere (GiB / MiB).
   Boot settings and gateway configuration are not changed.
 - Gateway query failures appear as UNKNOWN; OFFLINE requires a confirmed inactive
   or failed gateway state.
-- No analytics uploads; local system probes and Hindsight HTTP health queries
+- No analytics uploads; Hindsight uses a local HTTP health check and local
+  PostgreSQL reads for bank and queue metrics.
 
 ## Requirements
 
@@ -169,12 +172,13 @@ The hardware panels work independently of the AI integrations. Missing tools or 
 | Helper | Data source / configuration |
 |---|---|
 | [hermes_max_think.py](contents/code/hermes_max_think.py) | Local SQLite history under `~/.hermes`, including named profiles; standalone `--root` / `--db` overrides |
-| [ai_services_status.py](contents/code/ai_services_status.py) | User unit `hermes-gateway.service`, and fixed `http://127.0.0.1:9177/health` |
+| [ai_services_status.py](contents/code/ai_services_status.py) | User unit `hermes-gateway.service`; fixed `http://127.0.0.1:9177/health` for service health; local pg0 snapshot for consolidation jobs |
 | [claude_usage.py](contents/code/claude_usage.py) | Read-only `GET https://api.anthropic.com/api/oauth/usage` (undocumented) with the Claude Code OAuth access token from `~/.claude/.credentials.json`. The token is never refreshed (that would rotate the refresh token and log out Claude Code); an expired token shows `Token abgelaufen` until Claude Code refreshes it. No model call, no usage cost |
 | [codex_usage.py](contents/code/codex_usage.py) | Read-only `GET https://chatgpt.com/backend-api/wham/usage` (undocumented; the endpoint behind Codex' `/status` limits) with the ChatGPT access token from `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`). The token is never refreshed and the file is never written (a refresh rotates the refresh token and would log out Codex); an expired token shows `Token abgelaufen` until Codex refreshes it. With `--hermes-pool-entry ID` the token instead comes from that entry (matched by id) of the Hermes credential pool in `$HERMES_HOME/auth.json` (default `~/.hermes/auth.json`), read the same way: never refreshed, never written. Account e-mail and IDs from the response are not passed to the widget. No model call, no usage cost |
-| [hindsight_observation_health.py](contents/code/hindsight_observation_health.py) | `HINDSIGHT_API_URL` (default `http://127.0.0.1:9177`) and `HINDSIGHT_HEALTH_BANK` (default `hermes`) |
+| [hindsight_observation_health.py](contents/code/hindsight_observation_health.py) | Local pg0 snapshot for bank metrics; `HINDSIGHT_HEALTH_BANK` (default `hermes`) |
+| [hindsight_db.py](contents/code/hindsight_db.py) | Shared local pg0 access for both helpers: `PG0_HOME` (default `~/.pg0`), `HINDSIGHT_PG0_INSTANCE` (default `hindsight-embed-hermes`), `HINDSIGHT_DB_SCHEMA` (default `public`), `SKYBOX_PSQL` (optional executable override) |
 
-Environment overrides must be visible to the Plasma shell process, not just a terminal running a helper. `HINDSIGHT_API_URL` affects observation health only; the service status helper retains its fixed loopback endpoint. Overriding the API URL can cause remote HTTP requests. The observation helper reads paginated memory and scope data without invoking an LLM, and its migration timestamp/baselines are specific to the original `hermes` bank; reassess them for another installation.
+Environment overrides must be visible to the Plasma shell process, not just a terminal running a helper. The observation helper reads the whole bank and derives its scope data from the same snapshot without invoking an LLM. Its migration timestamp and baselines are specific to the original `hermes` bank; reassess them for another installation.
 
 The widget needs no embedded API key. Keep local services and their access policies under your own control.
 

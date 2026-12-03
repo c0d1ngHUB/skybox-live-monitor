@@ -193,6 +193,24 @@ def test_connection_rejects_an_unusable_instance_file(tmp_path, monkeypatch, ove
     assert db.connection("inst", tmp_path) is None
 
 
+@pytest.mark.parametrize("database", ["dbname=hindsight", "postgresql:///hindsight", "postgres:///hindsight"])
+def test_connection_accepts_only_a_database_name_not_conninfo(tmp_path, monkeypatch, database):
+    monkeypatch.delenv("SKYBOX_PSQL", raising=False)
+    monkeypatch.setattr(db.shutil, "which", lambda name: "/usr/bin/psql")
+    _instance(tmp_path, database=database)
+    assert db.connection("inst", tmp_path) is None
+
+
+@pytest.mark.parametrize("database", ["dbname=hindsight", "postgresql:///hindsight", "postgres:///hindsight"])
+def test_query_rejects_conninfo_before_starting_psql(tmp_path, monkeypatch, database):
+    def unexpected_psql(*args, **kwargs):
+        pytest.fail("psql must not start when database is not a plain name")
+
+    monkeypatch.setattr(db.subprocess, "run", unexpected_psql)
+    conn = db.Connection(str(tmp_path / "psql"), 5432, "hindsight", database, "pw")
+    assert db.query_json("SELECT 1", {}, 1.0, conn) == (None, "unconfigured")
+
+
 def test_no_instance_or_no_psql_is_unconfigured(tmp_path, monkeypatch):
     monkeypatch.delenv("SKYBOX_PSQL", raising=False)
     monkeypatch.setattr(db.shutil, "which", lambda name: None)
@@ -317,6 +335,15 @@ def conn(pg):
     connection = db.connection("test", pg.home)
     assert connection is not None
     return connection
+
+
+def test_a_plain_pg0_database_name_connects_to_the_configured_loopback_port(pg, conn):
+    value, reason = db.query_json(
+        "SELECT json_build_array(host(inet_server_addr()), inet_server_port(), current_database(), current_user)",
+        {}, 5.0, conn,
+    )
+    assert reason is None
+    assert value == ["127.0.0.1", pg.port, "hindsight", "hindsight"]
 
 
 @pytest.fixture
