@@ -85,6 +85,8 @@ PlasmoidItem {
     property real obsReferencedPct: -1
     property real obsAvgProofs: -1
     property bool obsHealthUnavailable: true
+    // The helper's error word behind obsHealthUnavailable ("unreachable", "incomplete", ...).
+    property string obsHealthReason: "unreachable"
 
     // df(1) view, read by contents/code/disk_usage.py. The Plasma sensors cannot
     // express it: disk/all/used counts the filesystem reserve as used and
@@ -411,7 +413,7 @@ PlasmoidItem {
     }
 
     function obsCondenseDetail() {
-        if (root.obsHealthUnavailable) return "API NICHT ERREICHBAR"
+        if (root.obsHealthUnavailable) return root.obsUnavailableText()
         var avg = (root.obsAvgProofs < 0 || !isFinite(root.obsAvgProofs)) ? "--" : root.obsAvgProofs.toFixed(2)
         var referenced = (root.obsRawFacts >= 0 && root.obsOrphans >= 0) ? root.obsRawFacts - root.obsOrphans : -1
         return [
@@ -424,10 +426,21 @@ PlasmoidItem {
         ].join("\n")
     }
 
+    // Why the row has no figures, from the helper's error word. A bank that moved
+    // during the read is not an unreachable API: it is read again on the next poll.
+    function obsUnavailableText() {
+        if (root.obsHealthReason === "incomplete")
+            return "KEIN EINHEITLICHER BANKSTAND -- DIE BANK ÄNDERTE SICH WÄHREND DER ABFRAGE"
+        if (root.obsHealthReason === "unverifiable")
+            return "BANKSTAND NICHT PRÜFBAR -- DIE API LIEFERT KEINE SCHREIBMARKE"
+        return "API NICHT ERREICHBAR"
+    }
+
     // One reset path for both failure modes (unreachable API, malformed payload):
     // every metric goes back to "unknown" so no stale number survives a failed poll.
     function resetObsHealth() {
         root.obsHealthUnavailable = true
+        root.obsHealthReason = "unreachable"
         root.obsCount = 0
         root.obsMergePct = -1
         root.obsMerged = -1
@@ -1646,6 +1659,7 @@ PlasmoidItem {
             // resets the card instead of leaving stale numbers on screen.
             if (!payload || payload.error) {
                 root.resetObsHealth()
+                root.obsHealthReason = payload && typeof payload.error === "string" ? payload.error : "unreachable"
                 return
             }
             var tagless = Number(payload.tagless_pct)

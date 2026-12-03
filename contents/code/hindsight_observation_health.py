@@ -45,9 +45,10 @@ in one place instead of being duplicated as magic values in QML.
 Context values stay in the tooltip only: the all-time tagless/single-proof
 percentages are diluted by every row ever written.
 
-Localhost only: it reads the local Hindsight API. No credentials, no writes, no
-remote traffic. Never invokes a model, so polling it costs no inference tokens --
-everything here is counted from rows the API already returns.
+Localhost only: it reads the local Hindsight API. No credentials, no writes to
+the bank, no remote traffic (``stats?refresh=true`` only makes the API recompute
+its own short-lived stats cache). Never invokes a model, so polling it costs no
+inference tokens -- everything here is counted from rows the API already returns.
 """
 
 from __future__ import annotations
@@ -59,7 +60,8 @@ import statistics
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 API = os.environ.get("HINDSIGHT_API_URL", "http://127.0.0.1:9177").rstrip("/")
 BANK = os.environ.get("HINDSIGHT_HEALTH_BANK", "hermes")
@@ -72,6 +74,10 @@ SCOPES_PAGE = 1000
 # A pass that a concurrent write disturbed is read again, at most this often.
 COLLECT_ATTEMPTS = 3
 MAX_ROWS = 2_000_000
+# Rows written this long before a pass are re-read around it (``_bank_witness``).
+# It bounds how long a Hindsight write transaction may run and still be noticed;
+# its writes are short, the LLM calls run outside any transaction.
+WRITE_LOOKBACK_SECONDS = 600
 
 RAW_FACT_TYPES = ("world", "experience")
 
@@ -173,14 +179,17 @@ def even_sample(entries: list, size: int) -> list:
     return picked
 
 
-def _collect_once(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
-    """Read every page of the bank once; ``(items, None)`` only for a whole bank.
+def _read_pages(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
+    """Every page of the bank once; ``(items, None)`` only when they add up to ``total``.
 
     The API trims ``limit`` to its own page size (1,000 on 2026-12-03) and says
     so only through ``total``. A short page is therefore NOT the end: paging
     stops when the offset reaches ``total``. Offset paging over a list sorted
     newest first shifts while Hindsight writes, so a pass whose rows -- counted
     once per id -- do not add up to an unchanged ``total`` is not a whole bank.
+    Adding up is necessary, not sufficient: a row replaced by another across a
+    page boundary leaves ``total`` and the id count intact. ``_collect_once``
+    rules that out.
     """
     items: list[dict] = []
     seen: set[str] = set()
@@ -216,6 +225,129 @@ def _collect_once(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
         if offset > MAX_ROWS:  # runaway guard
             return None, "incomplete"
     if len(items) != expected:
+        return None, "incomplete"
+    return items, None
+
+
+def _stamp_key(value: object) -> datetime | None | str:
+    """A timestamp in comparable form; an unparseable one stays a distinct string."""
+    parsed = parse_timestamp(value)
+    if parsed is not None:
+        return parsed
+    return None if value is None else f"invalid:{value!r}"
+
+
+def _bank_witness(api: str, bank: str, since: str) -> tuple[dict | None, str | None]:
+    """What every write to the bank changes, read in two requests.
+
+    * ``stats?refresh=true`` -- the row count per fact type, the newest
+      ``updated_at`` and ``consolidated_at`` in the bank, and how many raw facts
+      wait for or failed consolidation. The last four come from one query.
+      Hindsight stamps ``updated_at`` on every write to a memory; only the
+      consolidation bookkeeping leaves it alone and is covered by the other
+      fields instead. Deleting a row changes a count.
+    * every row written since ``since`` (``time_field=updated_at``). A write
+      transaction stamps the time it STARTED, so one that began before the
+      pass but committed during it can sit below the newest stamp; it still
+      shows up here as a new or changed row.
+    """
+    stats = fetch_json(f"{api}/v1/default/banks/{bank}/stats?refresh=true")
+    if not isinstance(stats, dict):
+        return None, "unreachable"
+    nodes = stats.get("nodes_by_fact_type")
+    pending, failed = stats.get("pending_consolidation"), stats.get("failed_consolidation")
+    if (
+        not isinstance(nodes, dict)
+        or any(not isinstance(key, str) or type(count) is not int or count < 0 for key, count in nodes.items())
+        or "last_memory_write_at" not in stats
+        or "last_consolidated_at" not in stats
+        or type(pending) is not int
+        or type(failed) is not int
+    ):
+        # An API without these fields cannot say whether the bank moved.
+        return None, "unverifiable"
+    recent = fetch_json(
+        f"{api}/v1/default/banks/{bank}/memories/list?time_field=updated_at"
+        f"&start_date={quote(since, safe='')}&limit={PAGE}&offset=0"
+    )
+    if not isinstance(recent, dict):
+        return None, "unreachable"
+    rows, total = recent.get("items"), recent.get("total")
+    if not isinstance(rows, list) or type(total) is not int or len(rows) != total:
+        # More recent writes than one page, or they moved under the read.
+        return None, "incomplete"
+    written: set[tuple[str, str]] = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("id") is None or not isinstance(row.get("updated_at"), str):
+            return None, "unverifiable"
+        written.add((str(row["id"]), row["updated_at"]))
+    return {
+        "nodes": {key: count for key, count in nodes.items() if count},
+        "last_write": _stamp_key(stats["last_memory_write_at"]),
+        "last_consolidated": _stamp_key(stats["last_consolidated_at"]),
+        "pending": pending,
+        "failed": failed,
+        "written": frozenset(written),
+    }, None
+
+
+def _matches_witness(items: list[dict], witness: dict) -> bool:
+    """Whether the rows read are exactly the bank the witness describes.
+
+    The witness aggregates are recomputed from the rows: the same counts per
+    fact type, the same newest stamps, the same waiting and failed facts, and
+    every recently written row in the version that was written.
+    """
+    nodes: dict[str, int] = {}
+    newest_write = newest_consolidated = None
+    pending = failed = 0
+    stamps: dict[str, object] = {}
+    for entry in items:
+        fact_type = str(entry.get("fact_type") or "")
+        nodes[fact_type] = nodes.get(fact_type, 0) + 1
+        written = parse_timestamp(entry.get("updated_at"))
+        if written is not None and (newest_write is None or written > newest_write):
+            newest_write = written
+        consolidated = parse_timestamp(entry.get("consolidated_at"))
+        if consolidated is not None and (newest_consolidated is None or consolidated > newest_consolidated):
+            newest_consolidated = consolidated
+        if fact_type in RAW_FACT_TYPES:
+            if entry.get("consolidation_failed_at") is not None:
+                failed += 1
+            elif entry.get("consolidated_at") is None:
+                pending += 1
+        if entry.get("id") is not None:
+            stamps[str(entry["id"])] = entry.get("updated_at")
+    return (
+        nodes == witness["nodes"]
+        and newest_write == witness["last_write"]
+        and newest_consolidated == witness["last_consolidated"]
+        and pending == witness["pending"]
+        and failed == witness["failed"]
+        and all(stamps.get(row_id) == stamp for row_id, stamp in witness["written"])
+    )
+
+
+def _collect_once(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
+    """One whole, consistent read of the bank; ``(items, None)`` or ``(None, reason)``.
+
+    The list API offers no snapshot across pages, so the pass is bracketed by
+    two reads of a write witness (``_bank_witness``). Only when both agree did
+    no write land during the pass, and the rows are accepted only when they
+    reproduce that witness themselves. Anything else is ``incomplete``: the card
+    shows no figure rather than one taken from a bank state that never existed.
+    """
+    since = (datetime.now(timezone.utc) - timedelta(seconds=WRITE_LOOKBACK_SECONDS)).isoformat()
+    before, reason = _bank_witness(api, bank, since)
+    if before is None:
+        return None, reason
+    items, reason = _read_pages(api, bank)
+    if items is None:
+        return None, reason
+    after, reason = _bank_witness(api, bank, since)
+    if after is None:
+        return None, reason
+    if before != after or not _matches_witness(items, after):
         return None, "incomplete"
     return items, None
 

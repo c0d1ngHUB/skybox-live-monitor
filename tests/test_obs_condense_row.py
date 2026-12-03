@@ -91,6 +91,32 @@ console.log(obsCondenseDetail());
     assert "\u00d8 2.27 BELEGE PRO OBSERVATION" in detail
 
 
+def _unavailable_detail(reason_js: str) -> str:
+    source = QML.read_text()
+    funcs = source[source.index('    function obsCondenseDetail()'):source.index('    function resetObsHealth()')]
+    script = funcs + '''
+var root = {obsHealthUnavailable: true, obsHealthReason: ''' + reason_js + '''};
+root.obsUnavailableText = obsUnavailableText;
+console.log(obsCondenseDetail());
+'''
+    return subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_row_tooltip_tells_a_moving_bank_from_an_unreachable_api():
+    # The helper reports "incomplete" when the bank changed during the read: no
+    # figure, but the API answered. Saying "unreachable" there would send the
+    # reader after the wrong problem.
+    assert _unavailable_detail('"unreachable"') == "API NICHT ERREICHBAR"
+    assert _unavailable_detail('"incomplete"') == (
+        "KEIN EINHEITLICHER BANKSTAND -- DIE BANK \u00c4NDERTE SICH W\u00c4HREND DER ABFRAGE")
+    assert _unavailable_detail('"unverifiable"') == (
+        "BANKSTAND NICHT PR\u00dcFBAR -- DIE API LIEFERT KEINE SCHREIBMARKE")
+    text = QML.read_text()
+    assert 'root.obsHealthReason = payload && typeof payload.error === "string" ? payload.error : "unreachable"' in text
+    reset = text[text.index('    function resetObsHealth()'):text.index('    function gpuPowerText(')]
+    assert 'root.obsHealthReason = "unreachable"' in reset
+
+
 def test_row_is_wired_into_the_dashboard_and_reset_path():
     text = QML.read_text()
     assert "id: obsCondenseCard" in text

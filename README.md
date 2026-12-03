@@ -77,9 +77,12 @@ Memory figures use one unit family everywhere (GiB / MiB).
 - The Hindsight status card shows running and queued consolidation **jobs**, not
   fact counts. It polls the local operations API across all visible banks every
   15 seconds. An incomplete or failed poll shows **KEINE DATEN**, not zero jobs.
-  Queued and running jobs come from two filtered reads; the queued read is
-  bracketed by two reads of the running jobs, so a job that starts in between
-  is counted once, and a queue that never holds still reads as KEINE DATEN.
+  Queued and running jobs are counted from one unfiltered page of the bank's
+  consolidation jobs -- a single read, so a job changing status during the poll
+  is counted exactly once. Jobs older than that page (the API's 100 newest) are
+  taken from the filtered lists read right before and after it, and only when
+  both reads show them unchanged; otherwise the poll is repeated, and a queue
+  that never holds still reads as KEINE DATEN.
 - Hindsight observation health: the card reports the quality signals that
   survive a bank rebuild — **MERGE** (share of observations that merged more than
   one raw fact; higher is better, because consolidation that never merges only
@@ -104,9 +107,13 @@ Memory figures use one unit family everywhere (GiB / MiB).
   in favour of a rolling merge trend of the card's own polls, which is memory only
   and restarts with the widget. Every figure is a share of the whole bank: the
   helper pages the list API (which trims each page to 1,000 rows) up to its
-  `total`, counts each row once, re-reads the bank when a concurrent write shifted
-  the pages, and reports an error — the card goes grey — when the rows still do
-  not add up to `total`.
+  `total` and counts each row once. Paging is no snapshot, so the pass is
+  bracketed by two reads of a write witness — the bank's stats (row counts per
+  type, newest `updated_at` and `consolidated_at`, waiting and failed facts) and
+  every row written in the 10 minutes before the pass — and the rows must
+  reproduce that witness. A write during the pass means a re-read; a bank that
+  keeps moving reports `incomplete` and the row shows **KEIN EINHEITLICHER
+  BANKSTAND** instead of figures mixed from two states.
 - Manual **Qwen 3.8 start/stop button** in the KI-DIENSTE (AI services) header. It reads the
   real Qwen server unit (not the always-on gateway), treats a sleeping model as
   still ON, and calls the existing `~/.local/bin/qwen38-start` / `qwen38-stop`

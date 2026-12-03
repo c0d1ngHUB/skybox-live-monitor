@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import unquote
 
 MODULE = Path(__file__).parents[1] / "contents/code/hindsight_observation_health.py"
 spec = importlib.util.spec_from_file_location("hindsight_observation_health", MODULE)
@@ -289,39 +290,106 @@ def test_timestamps_with_and_without_timezone_are_both_parsed():
     assert health.parse_timestamp("not a date") is None
 
 
-def _capped_api(rows: list[dict], cap: int, requested: list[str] | None = None, mutate=None):
-    """Fake list endpoint that trims every page to ``cap`` rows, like the live API.
+# Stamps of rows written long before any pass: outside the write lookback.
+OLD_STAMP = "2026-01-01T00:00:00+00:00"
 
-    The live API answers ``limit=5000`` with 1,000 rows and ``total``. ``mutate``
-    runs before each page is cut and may change ``rows`` to simulate writes.
+
+class FakeBank:
+    """One bank behind the list and stats endpoints, answered from ``rows`` at call time.
+
+    ``rows`` is kept newest first, the order of the list API, which trims every
+    page to ``cap`` rows like the live API (1,000); ``recent_cap`` does the same
+    for the rows-written-since read. ``on_page(bank, offset)``
+    runs before a page is cut and may write to the bank through ``write`` /
+    ``insert`` / ``delete``, which stamp ``updated_at`` like Hindsight does.
     """
-    def fetch(url: str):
-        if requested is not None:
-            requested.append(url)
-        query = dict(part.split("=", 1) for part in url.split("?", 1)[1].split("&"))
-        if mutate is not None:
-            mutate(rows, int(query["offset"]))
-        offset, limit = int(query["offset"]), min(int(query["limit"]), cap)
-        return {"items": [dict(row) for row in rows[offset:offset + limit]],
-                "total": len(rows), "limit": limit, "offset": offset}
-    return fetch
+
+    def __init__(self, rows: list[dict], cap: int = 1000, recent_cap: int = 1000) -> None:
+        self.rows = [dict(row) for row in rows]
+        for row in self.rows:
+            row.setdefault("updated_at", OLD_STAMP)
+        self.cap = cap
+        self.recent_cap = recent_cap
+        self.requested: list[str] = []
+        self.on_page: Any = None
+        self.ticks = 0
+
+    def now(self, seconds_ago: float = 0.0) -> str:
+        self.ticks += 1
+        moment = datetime.now(timezone.utc) - timedelta(seconds=seconds_ago, microseconds=-self.ticks)
+        return moment.isoformat()
+
+    def insert(self, position: int, row: dict, stamp: str | None = None) -> None:
+        self.rows.insert(position, {**row, "updated_at": stamp or self.now()})
+
+    def delete(self, row_id: str) -> None:
+        self.rows = [row for row in self.rows if row.get("id") != row_id]
+
+    def stats(self) -> dict:
+        nodes: dict[str, int] = {}
+        for row in self.rows:
+            nodes[str(row.get("fact_type") or "")] = nodes.get(str(row.get("fact_type") or ""), 0) + 1
+        raw = [row for row in self.rows if row.get("fact_type") in ("world", "experience")]
+        written = [health.parse_timestamp(row.get("updated_at")) for row in self.rows]
+        consolidated = [health.parse_timestamp(row.get("consolidated_at")) for row in self.rows]
+        written = [stamp for stamp in written if stamp is not None]
+        consolidated = [stamp for stamp in consolidated if stamp is not None]
+        return {
+            "nodes_by_fact_type": nodes,
+            "last_memory_write_at": max(written).isoformat() if written else None,
+            "last_consolidated_at": max(consolidated).isoformat() if consolidated else None,
+            "pending_consolidation": sum(1 for row in raw if row.get("consolidated_at") is None
+                                         and row.get("consolidation_failed_at") is None),
+            "failed_consolidation": sum(1 for row in raw if row.get("consolidation_failed_at") is not None),
+        }
+
+    def __call__(self, url: str):
+        self.requested.append(url)
+        path, _, query_text = url.partition("?")
+        query = {key: unquote(value) for key, value in (part.split("=", 1) for part in query_text.split("&") if part)}
+        if path.endswith("/stats"):
+            return self.stats()
+        if query.get("time_field") == "updated_at":
+            since = health.parse_timestamp(query["start_date"])
+            rows = [row for row in self.rows
+                    if (health.parse_timestamp(row.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc)) >= since]
+            rows.sort(key=lambda row: str(row.get("updated_at")), reverse=True)
+            return {"items": [dict(row) for row in rows[:self.recent_cap]], "total": len(rows)}
+        offset = int(query["offset"])
+        if self.on_page is not None:
+            self.on_page(self, offset)
+        limit = min(int(query["limit"]), self.cap)
+        return {"items": [dict(row) for row in self.rows[offset:offset + limit]],
+                "total": len(self.rows), "limit": limit, "offset": offset}
+
+    def passes(self) -> int:
+        """Page reads that started at offset 0."""
+        return sum(1 for url in self.requested if "/memories/list?limit=" in url and url.endswith("offset=0"))
+
+
+def _with_api(fetch, call):
+    original = health.fetch_json
+    health.fetch_json = fetch
+    try:
+        return call()
+    finally:
+        health.fetch_json = original
 
 
 def test_collect_reads_the_whole_bank_when_the_api_caps_the_page():
     # Live shape on 2026-12-03: 53,566 rows, pages trimmed to 1,000. The old loop
     # took the first short page for the end and summarised 1,000 rows as the bank.
-    rows = [{"id": str(n), "fact_type": "world"} for n in range(2500)]
-    requested: list[str] = []
-    original = health.fetch_json
-    health.fetch_json = _capped_api(rows, 1000, requested)
-    try:
-        items = health.collect("http://api", "hermes")
-    finally:
-        health.fetch_json = original
+    bank = FakeBank([{"id": str(n), "fact_type": "world"} for n in range(2500)])
+
+    items = _with_api(bank, lambda: health.collect("http://api", "hermes"))
+
     assert items is not None
     assert len(items) == 2500
-    assert {entry["id"] for entry in items} == {row["id"] for row in rows}
-    assert [url.rsplit("offset=", 1)[1] for url in requested] == ["0", "1000", "2000"]
+    assert {entry["id"] for entry in items} == {row["id"] for row in bank.rows}
+    pages = [url for url in bank.requested if "/memories/list?limit=" in url]
+    assert [url.rsplit("offset=", 1)[1] for url in pages] == ["0", "1000", "2000"]
+    # One pass, bracketed by one witness read on each side.
+    assert sum(1 for url in bank.requested if url.endswith("/stats?refresh=true")) == 2
 
 
 def test_bank_metrics_cover_every_page_not_only_the_first():
@@ -331,12 +399,9 @@ def test_bank_metrics_cover_every_page_not_only_the_first():
              "source_memory_ids": [str(n) for n in range(999)]}]
     rows += [{"id": str(n), "fact_type": "world"} for n in range(999)]
     rows += [{"id": f"late-{n}", "fact_type": "world"} for n in range(1000)]
-    original = health.fetch_json
-    health.fetch_json = _capped_api(rows, 1000)
-    try:
-        payload = health.summarize(health.collect("http://api", "hermes"))
-    finally:
-        health.fetch_json = original
+
+    payload = health.summarize(_with_api(FakeBank(rows), lambda: health.collect("http://api", "hermes")))
+
     assert payload["raw_facts"] == 1999
     assert payload["referenced_pct"] == round(100.0 * 999 / 1999, 1)
     assert payload["referenced_pct"] != 100.0
@@ -344,68 +409,216 @@ def test_bank_metrics_cover_every_page_not_only_the_first():
 
 def test_collect_drops_rows_a_write_pushed_onto_the_next_page():
     # Newest first: a write during the read pushes the last row of page one onto
-    # page two. It must be counted once, not twice.
-    rows = [{"id": str(n)} for n in range(1500)]
-    inserted = []
+    # page two. The pass is not the bank; the re-read is.
+    bank = FakeBank([{"id": str(n), "fact_type": "world"} for n in range(1500)])
 
-    def mutate(rows, offset):
-        if offset == 1000 and not inserted:
-            rows.pop()  # keep total stable: one row deleted, one inserted
-            rows.insert(0, {"id": "new"})
-            inserted.append(True)
-    original = health.fetch_json
-    health.fetch_json = _capped_api(rows, 1000, mutate=mutate)
-    try:
-        items = health.collect("http://api", "hermes")
-    finally:
-        health.fetch_json = original
-    # The first pass saw a duplicate and missed "new", so it is retried and the
-    # second pass is a clean read of the whole bank.
+    def write_once(bank: FakeBank, offset: int) -> None:
+        if offset == 1000 and bank.passes() == 1:
+            bank.delete("1499")  # keep total stable: one row deleted, one inserted
+            bank.insert(0, {"id": "new", "fact_type": "world"})
+    bank.on_page = write_once
+
+    items = _with_api(bank, lambda: health.collect("http://api", "hermes"))
+
     assert items is not None
     ids = [entry["id"] for entry in items]
     assert len(ids) == len(set(ids)) == 1500
-    assert "new" in ids
+    assert "new" in ids and "1499" not in ids
+    assert bank.passes() == 2
 
 
-def test_collect_reports_none_when_the_bank_never_reads_consistently():
-    # Every page sees a new write: the rows never add up to ``total``. A partial
-    # bank must not be summarised as if it were the whole bank.
-    rows = [{"id": str(n)} for n in range(1500)]
-    counter = [0]
+# The reviewer's reproduction: API cap 2, the bank swaps rows across the page
+# boundary while ``total``, the count per fact type and the uniqueness of the
+# ids all stay the same.
+#   before: obs-1 -> a,c  obs-2   fact a  fact b    ERFASST 50 % (c is gone)
+#   after:  obs-3         obs-2   fact a  fact c    ERFASST  0 %
+# Page one of the first state plus page two of the second is
+#           obs-1 -> a,c  obs-2   fact a  fact c    ERFASST 100 %
+# -- a bank that never existed.
+CONSOLIDATED = "2026-01-01T00:00:00+00:00"
 
-    def mutate(rows, offset):
-        counter[0] += 1
-        rows.insert(0, {"id": f"new-{counter[0]}"})
-    original = health.fetch_json
-    health.fetch_json = _capped_api(rows, 1000, mutate=mutate)
-    try:
-        assert health.collect("http://api", "hermes") is None
-    finally:
-        health.fetch_json = original
+
+def _replacement_bank() -> FakeBank:
+    return FakeBank([
+        {"id": "obs-1", "fact_type": "observation", "proof_count": 2, "source_memory_ids": ["a", "c"]},
+        {"id": "obs-2", "fact_type": "observation", "proof_count": 1, "source_memory_ids": []},
+        {"id": "a", "fact_type": "world", "consolidated_at": CONSOLIDATED},
+        {"id": "b", "fact_type": "world", "consolidated_at": CONSOLIDATED},
+    ], cap=2)
+
+
+def _swap(bank: FakeBank, stamp: str | None = None) -> None:
+    bank.delete("obs-1")
+    bank.delete("b")
+    bank.insert(0, {"id": "obs-3", "fact_type": "observation", "proof_count": 1, "source_memory_ids": []}, stamp)
+    bank.insert(3, {"id": "c", "fact_type": "world", "consolidated_at": CONSOLIDATED}, stamp)
+
+
+def _swap_back(bank: FakeBank) -> None:
+    bank.delete("obs-3")
+    bank.delete("c")
+    bank.insert(0, {"id": "obs-1", "fact_type": "observation", "proof_count": 2, "source_memory_ids": ["a", "c"]})
+    bank.insert(3, {"id": "b", "fact_type": "world", "consolidated_at": CONSOLIDATED})
+
+
+def _swap_during_first_pass(bank: FakeBank, stamp: str | None = None) -> None:
+    def hook(bank: FakeBank, offset: int) -> None:
+        if offset == 2 and bank.passes() == 1:
+            _swap(bank, stamp)
+    bank.on_page = hook
+
+
+def test_the_swap_really_mixes_two_states_into_a_third():
+    # Without any check, page one before and page two after the swap read 100 %.
+    bank = _replacement_bank()
+    first_page = [dict(row) for row in bank.rows[:2]]
+    _swap(bank)
+    mixed = first_page + [dict(row) for row in bank.rows[2:]]
+    assert [row["id"] for row in mixed] == ["obs-1", "obs-2", "a", "c"]
+    assert health.summarize(mixed)["referenced_pct"] == 100.0
+    assert health.summarize(_replacement_bank().rows)["referenced_pct"] == 50.0
+    assert health.summarize(bank.rows)["referenced_pct"] == 0.0
+
+
+def test_rows_swapped_across_a_page_boundary_under_a_constant_total_are_not_mixed():
+    bank = _replacement_bank()
+    _swap_during_first_pass(bank)
+
+    items = _with_api(bank, lambda: health.collect("http://api", "hermes"))
+
+    assert items is not None
+    assert [entry["id"] for entry in items] == ["obs-3", "obs-2", "a", "c"]
+    assert health.summarize(items)["referenced_pct"] == 0.0
+    assert bank.passes() == 2
+
+
+def _bank_with_a_newer_write() -> tuple[FakeBank, str]:
+    """The replacement bank whose newest write is younger than the swap below."""
+    bank = _replacement_bank()
+    bank.rows[1]["updated_at"] = bank.now(seconds_ago=1)
+    return bank, bank.now(seconds_ago=5)
+
+
+def test_a_swap_committed_by_an_older_transaction_is_still_noticed():
+    # Hindsight stamps a write with the time its transaction STARTED. A swap
+    # from a transaction older than the bank's newest write leaves the newest
+    # stamp, the counts and ``total`` unchanged -- only the rows written since
+    # shortly before the pass show it.
+    bank, older = _bank_with_a_newer_write()
+    _swap_during_first_pass(bank, stamp=older)
+    before = bank.stats()
+
+    items = _with_api(bank, lambda: health.collect("http://api", "hermes"))
+
+    assert bank.stats() == before  # the aggregates alone cannot see this swap
+    assert items is not None
+    assert health.summarize(items)["referenced_pct"] == 0.0
+    assert bank.passes() == 2
+
+
+def test_without_the_write_lookback_the_older_transaction_would_slip_through(monkeypatch):
+    # Control for the test above: with no lookback window the swap is invisible
+    # and the never-existing 100 % comes back. This is why the window exists.
+    monkeypatch.setattr(health, "WRITE_LOOKBACK_SECONDS", 0)
+    bank, older = _bank_with_a_newer_write()
+    _swap_during_first_pass(bank, stamp=older)
+
+    items = _with_api(bank, lambda: health.collect("http://api", "hermes"))
+
+    assert items is not None
+    assert health.summarize(items)["referenced_pct"] == 100.0
+
+
+def test_a_bank_that_swaps_on_every_pass_reads_as_incomplete():
+    bank = _replacement_bank()
+
+    def swap_every_pass(bank: FakeBank, offset: int) -> None:
+        if offset == 2:
+            _swap(bank) if bank.passes() % 2 else _swap_back(bank)
+    bank.on_page = swap_every_pass
+
+    assert _with_api(bank, lambda: health.collect_bank("http://api", "hermes")) == (None, "incomplete")
+    assert bank.passes() == health.COLLECT_ATTEMPTS
+
+
+def test_consolidation_bookkeeping_during_the_pass_is_noticed():
+    # Marking facts consolidated does not stamp ``updated_at``. Here one fact
+    # is requeued and another marked in the same moment, so the waiting count
+    # stays the same; the newest ``consolidated_at`` still moves.
+    bank = FakeBank([
+        {"id": "x", "fact_type": "world", "consolidated_at": "2026-01-01T00:00:00+00:00"},
+        {"id": "y", "fact_type": "world"},
+        {"id": "z", "fact_type": "world"},
+    ], cap=2)
+
+    def bookkeeping_once(bank: FakeBank, offset: int) -> None:
+        if offset == 2 and bank.passes() == 1:
+            bank.rows[0]["consolidated_at"] = None
+            bank.rows[2]["consolidated_at"] = bank.now()
+    bank.on_page = bookkeeping_once
+
+    items = _with_api(bank, lambda: health.collect("http://api", "hermes"))
+
+    assert items is not None
+    assert bank.passes() == 2
+    assert health.summarize(items)["orphan_backlog"] == 2
+
+
+def test_rows_that_do_not_reproduce_the_witness_are_not_a_bank():
+    # The list hides a row the bank counts: the rows add up to the list's own
+    # total but not to the bank, so they are not summarised as the bank.
+    bank = FakeBank([{"id": str(n), "fact_type": "world"} for n in range(3)])
+    stats = bank.stats
+    bank.stats = lambda: {**stats(), "nodes_by_fact_type": {"world": 4}}  # type: ignore[method-assign]
+
+    assert _with_api(bank, lambda: health.collect_bank("http://api", "hermes")) == (None, "incomplete")
+
+
+def test_more_recent_writes_than_one_page_read_as_incomplete():
+    bank = FakeBank([{"id": str(n), "fact_type": "world"} for n in range(3)], recent_cap=2)
+    for row in bank.rows:
+        row["updated_at"] = bank.now()
+
+    assert _with_api(bank, lambda: health.collect_bank("http://api", "hermes")) == (None, "incomplete")
+
+
+def test_an_api_without_the_write_witness_is_unverifiable():
+    bank = FakeBank([{"id": "1", "fact_type": "world"}])
+    stats = bank.stats
+
+    def old_stats() -> dict:
+        payload = stats()
+        del payload["last_memory_write_at"]
+        return payload
+    bank.stats = old_stats  # type: ignore[method-assign]
+
+    assert _with_api(bank, lambda: health.collect_bank("http://api", "hermes")) == (None, "unverifiable")
 
 
 def test_collect_reports_none_without_a_total_to_check_against():
-    original = health.fetch_json
-    health.fetch_json = lambda url: {"items": [{"id": "1"}]}
-    try:
-        assert health.collect("http://api", "hermes") is None
-    finally:
-        health.fetch_json = original
+    bank = FakeBank([{"id": "1", "fact_type": "world"}])
+    plain = bank.__call__
+
+    def no_total(url: str):
+        payload = plain(url)
+        if "/memories/list?limit=" in url:
+            payload.pop("total")
+        return payload
+
+    assert _with_api(no_total, lambda: health.collect("http://api", "hermes")) is None
 
 
 def test_main_says_incomplete_when_the_bank_cannot_be_read_whole(capsys):
-    rows = [{"id": str(n)} for n in range(1500)]
+    bank = FakeBank([{"id": str(n), "fact_type": "world"} for n in range(1500)])
     counter = [0]
 
-    def mutate(rows, offset):
+    def write_every_page(bank: FakeBank, offset: int) -> None:
         counter[0] += 1
-        rows.insert(0, {"id": f"new-{counter[0]}"})
-    original = health.fetch_json
-    health.fetch_json = _capped_api(rows, 1000, mutate=mutate)
-    try:
-        code = health.main([])
-    finally:
-        health.fetch_json = original
+        bank.insert(0, {"id": f"new-{counter[0]}", "fact_type": "world"})
+    bank.on_page = write_every_page
+
+    code = _with_api(bank, lambda: health.main([]))
+
     assert code == 1
     assert capsys.readouterr().out.strip() == '{"error":"incomplete"}'
 
