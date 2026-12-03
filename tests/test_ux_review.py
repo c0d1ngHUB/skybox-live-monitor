@@ -69,7 +69,6 @@ def test_metric_denominators_and_short_labels_have_explanations():
     source = QML.read_text()
     assert 'Anteil eines CPU-Threads' in source
     assert 'CPU-Gesamtwert: Durchschnitt' in source
-    assert 'text: "SKALEN UNABHÄNGIG"' in source
     assert 'mainText: root.diskReserveDetail()' in source
     assert 'VERDICHTET ' in source
 

@@ -108,7 +108,7 @@ PlasmoidItem {
     function telemetryAgeLabel() {
         var age = root.telemetryAge()
         if (age === null) return "ABFRAGE WARTET"
-        return age > 15 ? "ABFRAGE ALT " + age + " s" : "ABFRAGE VOR " + age + " s"
+        return age > 15 ? "ABFRAGE ALT " + age + " s" : ""
     }
     // Four largest CPU, RAM, and GPU consumers, sampled every five seconds.
     property var topCpuProcesses: []
@@ -316,9 +316,6 @@ PlasmoidItem {
         if (seconds < 60) return Math.max(0, Math.round(seconds)) + "s"
         return Math.round(seconds / 60) + "m"
     }
-    function networkIdle() {
-        return root.networkAvailable && root.telemetryNowMs - root.lastNetworkTelemetryMs <= 5000 && root.historyPeak(root.downHistory) < 1 && root.historyPeak(root.upHistory) < 1
-    }
     function historyFillProgress() {
         return Math.min(1, root.cpuHistory.length / root.historySeconds)
     }
@@ -328,17 +325,6 @@ PlasmoidItem {
     function refreshClock() {
         var now = new Date()
         return ("0" + now.getHours()).slice(-2) + ":" + ("0" + now.getMinutes()).slice(-2)
-    }
-    function currentTimezoneLabel() {
-        // Prefer the OS timezone abbreviation (CEST/CET). Some locales spell the
-        // zone out in the local language instead ("Mitteleuropäische Sommerzeit"),
-        // so fall back to the numeric UTC offset — never a stale hardcoded label.
-        var match = new Date().toString().match(/\(([A-Z]{2,5})\)/)
-        if (match) return match[1]
-        var offsetMinutes = -new Date().getTimezoneOffset()
-        var hours = Math.trunc(Math.abs(offsetMinutes) / 60)
-        var minutes = Math.abs(offsetMinutes) % 60
-        return "UTC" + (offsetMinutes >= 0 ? "+" : "-") + hours + (minutes ? ":" + ("0" + minutes).slice(-2) : "")
     }
     function serviceToneColor(rawState) {
         var tone = MonitorLogic.serviceTone(MonitorLogic.normalizeServiceState(rawState))
@@ -635,7 +621,6 @@ PlasmoidItem {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 0
                     Text { text: "SKYBOX"; color: root.cyan; font.family: "DejaVu Sans"; font.bold: true; font.pixelSize: 26; font.letterSpacing: 3 }
-                    Text { text: "AIEX · LOKAL · " + root.currentTimezoneLabel(); color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13; font.bold: true }
                 }
                 Column {
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -645,13 +630,14 @@ PlasmoidItem {
                 }
                 PlasmaCore.ToolTipArea {
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    visible: telemetryLabel.text.length > 0
                     width: telemetryLabel.implicitWidth; height: 24
                     mainText: "Älteste erfolgreiche Abfrage von CPU-Prozessen, GPU und Netzwerk. Dienste, übrige Sensoren und Datenträger sind nicht enthalten."
                     Text {
                         id: telemetryLabel
                         anchors.centerIn: parent
                         text: root.telemetryAgeLabel()
-                        color: root.telemetryAge() === null || root.telemetryAge() > 15 ? root.warning : root.cyan
+                        color: root.warning
                         font.family: "DejaVu Sans Mono"; font.pixelSize: 12; font.bold: true
                     }
                 }
@@ -965,7 +951,6 @@ PlasmoidItem {
                     anchors.bottom: parent.bottom
                     height: 20
                     Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "−2 MIN"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 14 }
-                    Text { anchors.horizontalCenter: parent.horizontalCenter; anchors.verticalCenter: parent.verticalCenter; text: "−1 MIN"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 14 }
                     Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: root.historyFilling() ? "JETZT · " + Math.round(root.historyFillProgress() * 100) + "% GEFÜLLT" : "JETZT"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 14 }
                 }
             }
@@ -1231,7 +1216,6 @@ PlasmoidItem {
                 clip: true
 
                 Text { id: networkTitle; anchors.left: parent.left; anchors.top: parent.top; text: "NETZWERK"; color: root.ink; font.bold: true; font.pixelSize: 30; font.letterSpacing: 2 }
-                Text { anchors.right: parent.right; anchors.verticalCenter: networkTitle.verticalCenter; text: "SKALEN UNABHÄNGIG"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 12 }
                 Column {
                     id: networkDataBlock
                     anchors.right: parent.right; anchors.top: networkTitle.bottom; anchors.topMargin: 22; spacing: 4
@@ -1317,7 +1301,6 @@ PlasmoidItem {
                             anchors.bottom: parent.bottom
                             height: 20
                             Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "−2 MIN"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13 }
-                            Text { anchors.horizontalCenter: parent.horizontalCenter; anchors.verticalCenter: parent.verticalCenter; text: "−1 MIN"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13 }
                             Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: root.historyFilling() ? "JETZT · " + Math.round(root.historyFillProgress() * 100) + "% GEFÜLLT" : "JETZT"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13 }
                         }
                     }
@@ -1390,17 +1373,9 @@ PlasmoidItem {
                             anchors.bottom: parent.bottom
                             height: 20
                             Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "−2 MIN"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13 }
-                            Text { anchors.horizontalCenter: parent.horizontalCenter; anchors.verticalCenter: parent.verticalCenter; text: "−1 MIN"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13 }
                             Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: root.historyFilling() ? "JETZT · " + Math.round(root.historyFillProgress() * 100) + "% GEFÜLLT" : "JETZT"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13 }
                         }
                     }
-                }
-                Text {
-                    anchors.centerIn: parent
-                    anchors.verticalCenterOffset: 14
-                    visible: root.networkIdle()
-                    text: "RUHE · KEIN TRANSFER SEIT 2 MIN"
-                    color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13; font.bold: true
                 }
             }
 
