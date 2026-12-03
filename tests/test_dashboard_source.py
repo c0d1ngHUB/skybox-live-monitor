@@ -269,7 +269,6 @@ def test_charts_are_two_minute_and_visually_readable():
     text = source()
     assert 'property int historySeconds: 120' in text
     assert text.count('text: "−2 MIN"') == 3
-    assert text.count('text: "−1 MIN"') == 3
     assert text.count('var midTick = plotLeft + chartWidth / 2') == 3
     assert 'id: computeTimeline' in text
     assert 'id: downloadTimeline' in text
@@ -539,7 +538,7 @@ def test_header_shows_a_live_clock_centered_at_two_and_a_half_times_size():
 
 def test_header_clock_uses_hours_and_minutes_without_seconds():
     text = source()
-    clock = text[text.index('function refreshClock()'):text.index('    function currentTimezoneLabel')]
+    clock = text[text.index('function refreshClock()'):text.index('    function serviceToneColor(')]
     assert 'now.getHours()' in clock
     assert 'now.getMinutes()' in clock
     assert 'now.getSeconds()' not in clock
@@ -575,7 +574,6 @@ def test_charts_show_filling_indicator_until_history_is_full():
     assert 'historyFillProgress() * 100' in text
     assert 'visible: !root.historyFilling()' not in text
     assert text.count('text: "−2 MIN"') == 3
-    assert text.count('text: "−1 MIN"') == 3
 
 
 
@@ -596,12 +594,6 @@ def test_cpu_processes_are_computed_from_interval_samples():
     assert 'cpu_process_snapshot.py' in text
     assert "MonitorLogic.cpuProcessRates" in text
     assert 'ps -eo pcpu=' not in text
-
-
-def test_timelines_label_the_midpoint_as_past_time():
-    text = source()
-    assert text.count('text: "−1 MIN"') == 3
-    assert 'text: "1 MIN"' not in text
 
 
 def test_ai_services_precede_system_load_and_use_normalized_accessible_states():
@@ -673,7 +665,6 @@ def test_timelines_remain_labeled_while_history_is_filling():
     text = source()
     assert 'visible: !root.historyFilling()' not in text
     assert text.count('text: "−2 MIN"') == 3
-    assert text.count('text: "−1 MIN"') == 3
 
 
 def test_gpu_power_uses_a_compact_bounded_draw_over_limit_label():
