@@ -77,6 +77,9 @@ Memory figures use one unit family everywhere (GiB / MiB).
 - The Hindsight status card shows running and queued consolidation **jobs**, not
   fact counts. It polls the local operations API across all visible banks every
   15 seconds. An incomplete or failed poll shows **KEINE DATEN**, not zero jobs.
+  Queued and running jobs come from two filtered reads; the queued read is
+  bracketed by two reads of the running jobs, so a job that starts in between
+  is counted once, and a queue that never holds still reads as KEINE DATEN.
 - Hindsight observation health: the card reports the quality signals that
   survive a bank rebuild — **MERGE** (share of observations that merged more than
   one raw fact; higher is better, because consolidation that never merges only
@@ -99,7 +102,11 @@ Memory figures use one unit family everywhere (GiB / MiB).
   (`contents/code/hindsight_observation_health.py --orphan-audit` prints the sampled
   rows). The frozen pre-reset reference (1009 observations, 37.6% merges) was dropped
   in favour of a rolling merge trend of the card's own polls, which is memory only
-  and restarts with the widget.
+  and restarts with the widget. Every figure is a share of the whole bank: the
+  helper pages the list API (which trims each page to 1,000 rows) up to its
+  `total`, counts each row once, re-reads the bank when a concurrent write shifted
+  the pages, and reports an error — the card goes grey — when the rows still do
+  not add up to `total`.
 - Manual **Qwen 3.8 start/stop button** in the KI-DIENSTE (AI services) header. It reads the
   real Qwen server unit (not the always-on gateway), treats a sleeping model as
   still ON, and calls the existing `~/.local/bin/qwen38-start` / `qwen38-stop`
