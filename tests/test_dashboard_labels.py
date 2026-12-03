@@ -80,3 +80,67 @@ Item {
                             env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'},
                             capture_output=True, text=True, errors='replace', timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_network_chart_captions_are_large_and_clear_of_the_plots(tmp_path):
+    runner = qml_runner(tmp_path)
+    assert runner is not None
+    source = QML.read_text()
+    section = source.split('// --- NETWORK section with split sub-charts ---', 1)[1]
+    section = section[:section.index('\n            }') + len('\n            }')]
+    test = tmp_path / 'tst_network_captions.qml'
+    test.write_text('''import QtQuick
+import QtQuick.Layouts
+import QtTest
+Item {
+    id: root; width: 984; height: 288
+    property color ink: "white"
+    property color cyan: "cyan"
+    property color violet: "violet"
+    property color muted: "gray"
+    property var palette: ({})
+    property var downHistory: []
+    property var upHistory: []
+    property real downloadScaleBytesPerSecond: 1000000
+    property real uploadScaleBytesPerSecond: 1000000
+    property real downloadGridStepMbit: 4
+    property real uploadGridStepMbit: 4
+    property string axisUnit: "MBIT/S"
+    function networkLiveLabel(direction) { return "0.00 MBIT/S" }
+    function networkAxisUnit(direction) { return axisUnit }
+    function networkAxisFactor(direction) { return 1 }
+    function fmtNetworkAxisValue(value) { return value.toString() }
+    function historyFilling() { return false }
+''' + section.replace('Item {', 'Item { id: network; anchors.fill: parent;', 1)
+              .replace('id: networkTitle;', 'id: networkTitle; objectName: "networkTitle";')
+              .replace('text: "DOWNLOAD · ', 'objectName: "downloadCaption"; text: "DOWNLOAD · ')
+              .replace('text: "UPLOAD · ', 'objectName: "uploadCaption"; text: "UPLOAD · ')
+              .replace('id: downGraph', 'id: downGraph; objectName: "downGraph"')
+              .replace('id: upGraph', 'id: upGraph; objectName: "upGraph"') + '''
+    TestCase {
+        name: "NetworkCaptions"; when: windowShown
+        function test_captions_fit_both_charts() {
+            var title = findChild(network, "networkTitle")
+            var down = findChild(network, "downloadCaption")
+            var up = findChild(network, "uploadCaption")
+            compare(down.font.pixelSize, up.font.pixelSize)
+            verify(down.font.pixelSize >= title.font.pixelSize - 5)
+            verify(down.font.pixelSize < title.font.pixelSize)
+            root.width = 820; root.height = 230
+            for (var unit of ["MBIT/S", "KBIT/S"]) {
+                root.axisUnit = unit
+                for (var pair of [[down, "downGraph"], [up, "upGraph"]]) {
+                    var caption = pair[0], plot = findChild(network, pair[1])
+                    verify(caption.width <= caption.parent.width, caption.text)
+                    verify(caption.y + caption.height < plot.y, caption.text + " overlaps plot")
+                    verify(plot.height > 0)
+                }
+            }
+        }
+    }
+}
+''')
+    result = subprocess.run([runner, '-input', str(test)],
+                            env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'},
+                            capture_output=True, text=True, errors='replace', timeout=25)
+    assert result.returncode == 0, result.stdout + result.stderr
