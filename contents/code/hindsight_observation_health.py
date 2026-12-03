@@ -64,8 +64,14 @@ from datetime import datetime, timezone
 API = os.environ.get("HINDSIGHT_API_URL", "http://127.0.0.1:9177").rstrip("/")
 BANK = os.environ.get("HINDSIGHT_HEALTH_BANK", "hermes")
 TIMEOUT = 10.0
-PAGE = 5000
+# Requested page size. The API trims it to its own maximum (1,000), so the loop
+# advances by the rows actually returned and stops on ``total``, never on a
+# short page.
+PAGE = 1000
 SCOPES_PAGE = 1000
+# A pass that a concurrent write disturbed is read again, at most this often.
+COLLECT_ATTEMPTS = 3
+MAX_ROWS = 2_000_000
 
 RAW_FACT_TYPES = ("world", "experience")
 
@@ -167,23 +173,72 @@ def even_sample(entries: list, size: int) -> list:
     return picked
 
 
-def collect(api: str, bank: str) -> list[dict] | None:
+def _collect_once(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
+    """Read every page of the bank once; ``(items, None)`` only for a whole bank.
+
+    The API trims ``limit`` to its own page size (1,000 on 2026-12-03) and says
+    so only through ``total``. A short page is therefore NOT the end: paging
+    stops when the offset reaches ``total``. Offset paging over a list sorted
+    newest first shifts while Hindsight writes, so a pass whose rows -- counted
+    once per id -- do not add up to an unchanged ``total`` is not a whole bank.
+    """
     items: list[dict] = []
+    seen: set[str] = set()
+    expected = None
     offset = 0
     while True:
         page = fetch_json(f"{api}/v1/default/banks/{bank}/memories/list?limit={PAGE}&offset={offset}")
         if not isinstance(page, dict):
-            return None
-        batch = page.get("items") or page.get("memories") or []
-        if not isinstance(batch, list):
-            return None
-        items.extend(entry for entry in batch if isinstance(entry, dict))
-        if len(batch) < PAGE:
+            return None, "unreachable"
+        batch = page.get("items")
+        if batch is None:
+            batch = page.get("memories")
+        total = page.get("total")
+        if not isinstance(batch, list) or type(total) is not int or total < 0:
+            return None, "incomplete"
+        if expected is None:
+            expected = total
+        elif total != expected:
+            return None, "incomplete"
+        for entry in batch:
+            if not isinstance(entry, dict):
+                continue
+            key = entry.get("id")
+            if key is not None:
+                key = str(key)
+                if key in seen:
+                    continue
+                seen.add(key)
+            items.append(entry)
+        offset += len(batch)
+        if offset >= expected or not batch:
             break
-        offset += PAGE
-        if offset > 200000:  # runaway guard
+        if offset > MAX_ROWS:  # runaway guard
+            return None, "incomplete"
+    if len(items) != expected:
+        return None, "incomplete"
+    return items, None
+
+
+def collect_bank(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
+    """The whole bank, retried when a write moved rows between pages.
+
+    Returns ``(None, reason)`` rather than a partial bank: every number on the
+    card is a share of the WHOLE bank, so a first page alone would read as a
+    bank-wide figure (it showed ERFASST 100 % from 1,000 of 53,566 rows).
+    """
+    reason = "incomplete"
+    for _ in range(COLLECT_ATTEMPTS):
+        items, reason = _collect_once(api, bank)
+        if items is not None:
+            return items, None
+        if reason == "unreachable":
             break
-    return items
+    return None, reason
+
+
+def collect(api: str, bank: str) -> list[dict] | None:
+    return collect_bank(api, bank)[0]
 
 
 def split_memories(items: list[dict]) -> tuple[list[dict], list[dict], set[str], list[dict]]:
@@ -452,9 +507,9 @@ def orphan_audit_report(args: list[str]) -> int:
             except ValueError:
                 sample_size = ORPHAN_CHECK_SAMPLE
 
-    items = collect(API, BANK)
+    items, reason = collect_bank(API, BANK)
     if items is None:
-        print(json.dumps({"error": "unreachable"}, separators=(",", ":")))
+        print(json.dumps({"error": reason}, separators=(",", ":")))
         return 1
     observations, raw_facts, _, orphan_entries = split_memories(items)
     report = audit_orphans(orphan_entries, observations, sample_size=sample_size)
@@ -470,11 +525,12 @@ def main(argv: list[str] | None = None) -> int:
     if "--orphan-audit" in args:
         return orphan_audit_report(args)
 
-    items = collect(API, BANK)
+    items, reason = collect_bank(API, BANK)
     if items is None:
         # Explicit drift signal, mirroring the other helpers: an unreachable API
-        # resets the card instead of leaving stale values on screen.
-        print(json.dumps({"error": "unreachable"}, separators=(",", ":")))
+        # or a bank that could not be read whole resets the card instead of
+        # leaving stale -- or first-page-only -- values on screen.
+        print(json.dumps({"error": reason}, separators=(",", ":")))
         return 1
     payload = summarize(items)
     payload["bank"] = BANK

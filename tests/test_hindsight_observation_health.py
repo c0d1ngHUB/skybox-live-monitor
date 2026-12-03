@@ -289,19 +289,125 @@ def test_timestamps_with_and_without_timezone_are_both_parsed():
     assert health.parse_timestamp("not a date") is None
 
 
-def test_collect_pages_until_a_short_page_arrives():
-    pages = {
-        0: {"items": [{"id": str(n)} for n in range(health.PAGE)]},
-        health.PAGE: {"items": [{"id": "last"}]},
-    }
+def _capped_api(rows: list[dict], cap: int, requested: list[str] | None = None, mutate=None):
+    """Fake list endpoint that trims every page to ``cap`` rows, like the live API.
+
+    The live API answers ``limit=5000`` with 1,000 rows and ``total``. ``mutate``
+    runs before each page is cut and may change ``rows`` to simulate writes.
+    """
+    def fetch(url: str):
+        if requested is not None:
+            requested.append(url)
+        query = dict(part.split("=", 1) for part in url.split("?", 1)[1].split("&"))
+        if mutate is not None:
+            mutate(rows, int(query["offset"]))
+        offset, limit = int(query["offset"]), min(int(query["limit"]), cap)
+        return {"items": [dict(row) for row in rows[offset:offset + limit]],
+                "total": len(rows), "limit": limit, "offset": offset}
+    return fetch
+
+
+def test_collect_reads_the_whole_bank_when_the_api_caps_the_page():
+    # Live shape on 2026-12-03: 53,566 rows, pages trimmed to 1,000. The old loop
+    # took the first short page for the end and summarised 1,000 rows as the bank.
+    rows = [{"id": str(n), "fact_type": "world"} for n in range(2500)]
+    requested: list[str] = []
     original = health.fetch_json
-    health.fetch_json = lambda url: pages.get(int(url.rsplit("offset=", 1)[1]), {"items": []})
+    health.fetch_json = _capped_api(rows, 1000, requested)
     try:
         items = health.collect("http://api", "hermes")
     finally:
         health.fetch_json = original
     assert items is not None
-    assert len(items) == health.PAGE + 1
+    assert len(items) == 2500
+    assert {entry["id"] for entry in items} == {row["id"] for row in rows}
+    assert [url.rsplit("offset=", 1)[1] for url in requested] == ["0", "1000", "2000"]
+
+
+def test_bank_metrics_cover_every_page_not_only_the_first():
+    # First page: observations referencing every fact on page one -> 100 %.
+    # Later pages: unreferenced facts. Only the full bank gives the real share.
+    rows = [{"id": "obs", "fact_type": "observation", "proof_count": 2,
+             "source_memory_ids": [str(n) for n in range(999)]}]
+    rows += [{"id": str(n), "fact_type": "world"} for n in range(999)]
+    rows += [{"id": f"late-{n}", "fact_type": "world"} for n in range(1000)]
+    original = health.fetch_json
+    health.fetch_json = _capped_api(rows, 1000)
+    try:
+        payload = health.summarize(health.collect("http://api", "hermes"))
+    finally:
+        health.fetch_json = original
+    assert payload["raw_facts"] == 1999
+    assert payload["referenced_pct"] == round(100.0 * 999 / 1999, 1)
+    assert payload["referenced_pct"] != 100.0
+
+
+def test_collect_drops_rows_a_write_pushed_onto_the_next_page():
+    # Newest first: a write during the read pushes the last row of page one onto
+    # page two. It must be counted once, not twice.
+    rows = [{"id": str(n)} for n in range(1500)]
+    inserted = []
+
+    def mutate(rows, offset):
+        if offset == 1000 and not inserted:
+            rows.pop()  # keep total stable: one row deleted, one inserted
+            rows.insert(0, {"id": "new"})
+            inserted.append(True)
+    original = health.fetch_json
+    health.fetch_json = _capped_api(rows, 1000, mutate=mutate)
+    try:
+        items = health.collect("http://api", "hermes")
+    finally:
+        health.fetch_json = original
+    # The first pass saw a duplicate and missed "new", so it is retried and the
+    # second pass is a clean read of the whole bank.
+    assert items is not None
+    ids = [entry["id"] for entry in items]
+    assert len(ids) == len(set(ids)) == 1500
+    assert "new" in ids
+
+
+def test_collect_reports_none_when_the_bank_never_reads_consistently():
+    # Every page sees a new write: the rows never add up to ``total``. A partial
+    # bank must not be summarised as if it were the whole bank.
+    rows = [{"id": str(n)} for n in range(1500)]
+    counter = [0]
+
+    def mutate(rows, offset):
+        counter[0] += 1
+        rows.insert(0, {"id": f"new-{counter[0]}"})
+    original = health.fetch_json
+    health.fetch_json = _capped_api(rows, 1000, mutate=mutate)
+    try:
+        assert health.collect("http://api", "hermes") is None
+    finally:
+        health.fetch_json = original
+
+
+def test_collect_reports_none_without_a_total_to_check_against():
+    original = health.fetch_json
+    health.fetch_json = lambda url: {"items": [{"id": "1"}]}
+    try:
+        assert health.collect("http://api", "hermes") is None
+    finally:
+        health.fetch_json = original
+
+
+def test_main_says_incomplete_when_the_bank_cannot_be_read_whole(capsys):
+    rows = [{"id": str(n)} for n in range(1500)]
+    counter = [0]
+
+    def mutate(rows, offset):
+        counter[0] += 1
+        rows.insert(0, {"id": f"new-{counter[0]}"})
+    original = health.fetch_json
+    health.fetch_json = _capped_api(rows, 1000, mutate=mutate)
+    try:
+        code = health.main([])
+    finally:
+        health.fetch_json = original
+    assert code == 1
+    assert capsys.readouterr().out.strip() == '{"error":"incomplete"}'
 
 
 def test_collect_returns_none_when_the_api_is_unreachable():
@@ -314,12 +420,12 @@ def test_collect_returns_none_when_the_api_is_unreachable():
 
 
 def test_main_emits_an_explicit_error_payload_on_an_unreachable_api(capsys):
-    original_collect = health.collect
-    health.collect = lambda api, bank: None
+    original = health.fetch_json
+    health.fetch_json = lambda url: None
     try:
-        code = health.main()
+        code = health.main([])
     finally:
-        health.collect = original_collect
+        health.fetch_json = original
     assert code == 1
     out = capsys.readouterr().out
     assert '"error":"unreachable"' in out
@@ -443,12 +549,12 @@ def test_main_orphan_audit_mode_prints_the_sample_without_a_health_payload(capsy
         _fact("f1", text="tokenaaa tokenbbb tokenccc tokenddd"),
         _obs(1, oid="o1", text="tokenaaa tokenbbb tokenccc tokenddd", sources=["f9"]),
     ]
-    original = health.collect
-    health.collect = lambda api, bank: items
+    original = health.collect_bank
+    health.collect_bank = lambda api, bank: (items, None)
     try:
         code = health.main(["--orphan-audit", "--sample", "1"])
     finally:
-        health.collect = original
+        health.collect_bank = original
     assert code == 0
     out = capsys.readouterr().out
     assert '"checked":1' in out
