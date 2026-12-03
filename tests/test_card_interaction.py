@@ -138,20 +138,64 @@ Item {
                 entry.power_draw_w=null
             }
         }
-        function test_vram_label_is_outside_fill_and_alerts_match_card() {
-            root.gpu0Available=true;root.gpu0VramTotalMiB=8192
-            var card=findChild(metricCards,"card0")
-            var value=findChild(card,"vramValue"),fill=findChild(card,"vramFill")
-            verify(value!==null && fill!==null)
+        function test_vram_bar_warns_without_coloring_a_cool_gpu_border() {
+            var entry={short_name:"Synthetic GPU",temperature_c:33,
+                memory_total_mib:8192,processes:[]}
             var thresholds=[40,85,95]
-            for(var i=0;i<thresholds.length;i++) {
-                root.gpu0VramUsedMiB=8192*thresholds[i]/100; wait(30)
-                card=findChild(metricCards,"card0")
-                value=findChild(card,"vramValue");fill=findChild(card,"vramFill")
-                verify(value.mapToItem(card,0,value.height).y<=fill.mapToItem(card,0,0).y,
-                    "VRAM text must not cross filled/unfilled backgrounds")
-                if(thresholds[i]>=85) compare(fill.color,card.border.color)
+            for(var index=0;index<2;index++) {
+                var card=findChild(metricCards,"card"+index)
+                var value=findChild(card,"vramValue"),fill=findChild(card,"vramFill")
+                verify(value!==null && fill!==null)
+                for(var i=0;i<thresholds.length;i++) {
+                    entry.memory_used_mib=8192*thresholds[i]/100
+                    root.applyGpuTelemetry(entry,index)
+                    wait(30)
+                    verify(value.mapToItem(card,0,value.height).y<=fill.mapToItem(card,0,0).y,
+                        "VRAM text must not cross filled/unfilled backgrounds")
+                    if(i>0) compare(fill.color,i===1 ? root.warning : root.critical)
+                    compare(card.border.color,root.quietBorder,"Cool GPU at " + thresholds[i] + "% VRAM")
+                    compare(card.border.width,1)
+                }
             }
+        }
+        function test_gpu_thermal_border_is_per_card_and_clears_on_sensor_loss() {
+            var entry={short_name:"Synthetic GPU",temperature_c:84,
+                memory_used_mib:100,memory_total_mib:8192,processes:[]}
+            for(var index=0;index<2;index++) {
+                var card=findChild(metricCards,"card"+index)
+                var other=findChild(metricCards,"card"+(1-index))
+                entry.temperature_c=84
+                root.applyGpuTelemetry(entry,index)
+                compare(card.border.color,root.quietBorder)
+                entry.temperature_c=85
+                root.applyGpuTelemetry(entry,index)
+                compare(card.border.color,root.warning)
+                compare(card.border.width,2)
+                compare(other.border.color,root.quietBorder)
+                entry.temperature_c=90
+                root.applyGpuTelemetry(entry,index)
+                compare(card.border.color,root.critical)
+                compare(other.border.color,root.quietBorder)
+                root.applyGpuTelemetry(null,index)
+                compare(card.border.color,root.quietBorder)
+                compare(card.border.width,1)
+                entry.temperature_c=null
+                root.applyGpuTelemetry(entry,index)
+                compare(card.border.color,root.quietBorder)
+            }
+        }
+        function test_cpu_thermal_border_does_not_depend_on_cpu_or_ram_usage() {
+            var cpu=findChild(metricCards,"card2"),ram=findChild(metricCards,"card3")
+            root.cpu=100; root.ram=100; root.cpuTemp=74
+            compare(ram.border.color,root.quietBorder,"RAM usage is not a temperature")
+            compare(cpu.border.color,root.quietBorder)
+            root.cpuTemp=75
+            compare(cpu.border.color,root.warning)
+            compare(ram.border.color,root.quietBorder)
+            root.cpuTemp=85
+            compare(cpu.border.color,root.critical)
+            root.cpuTemp=NaN
+            compare(cpu.border.color,root.quietBorder)
         }
     }
 }
