@@ -10,25 +10,24 @@ from qml_support import qml_runner
 QML = Path(__file__).resolve().parents[1] / 'contents/ui/main.qml'
 
 
-def section_heading_colors(source):
-    return '\n'.join(re.findall(r'^    readonly property color sectionHeading\w+: [^\n]+', source, re.M))
+UI_IMPORT = 'import ' + json.dumps(QML.parent.as_uri()) + ' as MonitorUi\n'
 
 
 def test_main_section_headings_share_the_raised_neon_style(tmp_path):
     runner = qml_runner(tmp_path)
     assert runner is not None
     source = QML.read_text()
-    headings = re.findall(r'^ +Text \{[^\n]*text: "(?:KI-DIENSTE|GPU-AUSLASTUNG|NETZWERK)"[^\n]+', source, re.M)
+    headings = re.findall(r'^ +SectionHeading \{[^\n]*text: "(?:KI-DIENSTE|GPU-AUSLASTUNG|NETZWERK)"[^\n]+', source, re.M)
     assert len(headings) == 3
-    headings = '\n'.join(heading.replace('Text {', f'Text {{ objectName: "heading{i}";', 1)
+    headings = '\n'.join(heading.replace('SectionHeading {', f'MonitorUi.SectionHeading {{ objectName: "heading{i}";', 1)
                          for i, heading in enumerate(headings))
     test = tmp_path / 'tst_neon_headings.qml'
     test.write_text('''import QtQuick
 import QtTest
+''' + UI_IMPORT + '''
 Item {
     id: root; width: 900; height: 60
-    property color ink: "#E8F7FF"
-''' + section_heading_colors(source) + '\n' + headings + '''
+''' + headings + '''
     TestCase {
         name: "NeonHeadings"; when: windowShown
         function test_heading_style() {
@@ -38,6 +37,12 @@ Item {
                 compare(heading.style, Text.Raised)
                 verify(heading.styleColor.r < heading.color.r)
                 compare(heading.font.pixelSize, 30)
+                verify(heading.font.underline, heading.text + " is not underlined")
+                var shadow = findChild(heading, "headingShadow")
+                verify(shadow !== null, heading.text + " has no drop shadow")
+                compare(shadow.text, heading.text)
+                verify(shadow.x > 0 && shadow.y > 0 && shadow.z < 0)
+                verify(shadow.Accessible.ignored)
             }
         }
     }
@@ -128,10 +133,12 @@ def test_network_chart_captions_are_large_and_clear_of_the_plots(tmp_path):
     source = QML.read_text()
     section = source.split('// --- NETWORK section with split sub-charts ---', 1)[1]
     section = section[:section.index('\n            }') + len('\n            }')]
+    section = section.replace('SectionHeading {', 'MonitorUi.SectionHeading {')
     test = tmp_path / 'tst_network_captions.qml'
     test.write_text('''import QtQuick
 import QtQuick.Layouts
 import QtTest
+''' + UI_IMPORT + '''
 Item {
     id: root; width: 984; height: 288
     property color ink: "white"
@@ -151,8 +158,7 @@ Item {
     function networkAxisFactor(direction) { return 1 }
     function fmtNetworkAxisValue(value) { return value.toString() }
     function historyFilling() { return false }
-''' + section_heading_colors(source) + '\n'
-    + section.replace('Item {', 'Item { id: network; anchors.fill: parent;', 1)
+''' + section.replace('Item {', 'Item { id: network; anchors.fill: parent;', 1)
               .replace('id: networkTitle;', 'id: networkTitle; objectName: "networkTitle";')
               .replace('text: "DOWNLOAD · ', 'objectName: "downloadCaption"; text: "DOWNLOAD · ')
               .replace('text: "UPLOAD · ', 'objectName: "uploadCaption"; text: "UPLOAD · ')

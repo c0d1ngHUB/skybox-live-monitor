@@ -186,8 +186,6 @@ PlasmoidItem {
     property color violet: "#DB91FF"
     property color blue: "#4FC3F7"
     property color orange: "#FF9F43"
-    readonly property color sectionHeadingNeon: "#FF8A24"
-    readonly property color sectionHeadingDepth: "#9E450F"
     property color warning: "#FFD166"
     property color critical: "#FF6B6B"
     // Neon green of the HINDSIGHT VERDICHTUNG row (Markus, 2026-11-26).
@@ -665,7 +663,7 @@ PlasmoidItem {
                     Item {
                         width: parent.width
                         height: 38
-                        Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "KI-DIENSTE"; color: root.sectionHeadingNeon; style: Text.Raised; styleColor: root.sectionHeadingDepth; font.bold: true; font.pixelSize: 30; font.letterSpacing: 2 }
+                        SectionHeading { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "KI-DIENSTE" }
                         QwenControl {
                             id: qwenControl
                             objectName: "qwenControl"
@@ -852,7 +850,7 @@ PlasmoidItem {
                 Layout.minimumHeight: 160
                 clip: true
 
-                Text { id: headline; anchors.left: parent.left; anchors.top: parent.top; text: "GPU-AUSLASTUNG"; color: root.sectionHeadingNeon; style: Text.Raised; styleColor: root.sectionHeadingDepth; font.bold: true; font.pixelSize: 30; font.letterSpacing: 2 }
+                SectionHeading { id: headline; anchors.left: parent.left; anchors.top: parent.top; text: "GPU-AUSLASTUNG" }
                 Row {
                     id: computeLegend
                     anchors.left: parent.left; anchors.top: headline.bottom; anchors.topMargin: 26; spacing: 18
@@ -1217,7 +1215,7 @@ PlasmoidItem {
                 Layout.minimumHeight: 230
                 clip: true
 
-                Text { id: networkTitle; anchors.left: parent.left; anchors.top: parent.top; text: "NETZWERK"; color: root.sectionHeadingNeon; style: Text.Raised; styleColor: root.sectionHeadingDepth; font.bold: true; font.pixelSize: 30; font.letterSpacing: 2 }
+                SectionHeading { id: networkTitle; anchors.left: parent.left; anchors.top: parent.top; text: "NETZWERK" }
                 Column {
                     id: networkDataBlock
                     anchors.right: parent.right; anchors.top: networkTitle.bottom; anchors.topMargin: 22; spacing: 4
