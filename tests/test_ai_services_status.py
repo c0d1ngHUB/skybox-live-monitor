@@ -139,40 +139,55 @@ def _serve_routes(routes: dict[str, dict | None]):
     return server
 
 
-def _counts_routes(hermes_processing: dict | None, hermes_pending: dict | None = {"total": 0},
-                   bot_processing: dict | None = {"total": 0, "operations": []},
-                   bot_pending: dict | None = {"total": 0}) -> dict[str, dict | None]:
+def _job(job_id: str, status: str, progress: dict | None = None) -> dict:
+    return {"id": job_id, "status": status, "created_at": "2026-12-03T20:00:00+00:00",
+            "updated_at": "2026-12-03T20:00:01+00:00", "retry_count": 0, "progress": progress}
+
+
+def _bank_routes(path: str, jobs: list[dict], page_ok: bool = True) -> dict[str, dict | None]:
+    """The three reads per bank: the unfiltered page and the two filtered lists."""
+    base = f"/v1/default/banks/{path}/operations?type=consolidation"
+    routes: dict[str, dict | None] = {
+        f"{base}&limit=100": {"total": len(jobs), "operations": jobs} if page_ok else None,
+    }
+    for status in ("pending", "processing"):
+        rows = [job for job in jobs if job["status"] == status]
+        routes[f"{base}&status={status}&limit=100"] = {"total": len(rows), "operations": rows}
+    return routes
+
+
+def _counts_routes(hermes_jobs: list[dict], bot_jobs: list[dict] | None = None,
+                   hermes_page_ok: bool = True) -> dict[str, dict | None]:
     routes: dict[str, dict | None] = {
         "/v1/default/banks?limit=100": {"total": 2, "banks": [
             {"bank_id": "hermes"}, {"bank_id": "bot:hotel"},
         ]},
-        "/v1/default/banks/hermes/operations?type=consolidation&status=processing&limit=100": hermes_processing,
-        "/v1/default/banks/hermes/operations?type=consolidation&status=pending&limit=1": hermes_pending,
-        "/v1/default/banks/bot%3Ahotel/operations?type=consolidation&status=processing&limit=100": bot_processing,
-        "/v1/default/banks/bot%3Ahotel/operations?type=consolidation&status=pending&limit=1": bot_pending,
     }
+    routes.update(_bank_routes("hermes", hermes_jobs, hermes_page_ok))
+    routes.update(_bank_routes("bot%3Ahotel", bot_jobs or []))
     return routes
 
 
 @pytest.mark.parametrize("routes,expected", [
     # Idle: no running job means no progress either.
-    (_counts_routes({"total": 0, "operations": []}),
+    (_counts_routes([_job("old", "completed")]),
      {"processing": 0, "pending": 0, "done": None, "total": None}),
     # Running jobs report live worker progress; the sums become the bar.
-    (_counts_routes({"total": 2, "operations": [
-        {"progress": {"processed": 8, "total": 24}},
-        {"progress": {"processed": 0, "total": 9}},
-    ]}, hermes_pending={"total": 3}, bot_pending={"total": 1}),
+    (_counts_routes([_job("a", "processing", {"processed": 8, "total": 24}),
+                     _job("b", "processing", {"processed": 0, "total": 9}),
+                     _job("c", "pending"), _job("d", "pending"), _job("e", "pending"),
+                     _job("f", "completed")],
+                    bot_jobs=[_job("g", "pending")]),
      {"processing": 2, "pending": 4, "done": 8, "total": 33}),
     # One running job without progress keeps the counts but drops the bar.
-    (_counts_routes({"total": 1, "operations": [{"progress": None}]}, hermes_pending={"total": 2}),
+    (_counts_routes([_job("a", "processing"), _job("b", "pending"), _job("c", "pending")]),
      {"processing": 1, "pending": 2, "done": None, "total": None}),
-    # A truncated operations page keeps the counts but drops the bar.
-    (_counts_routes({"total": 2, "operations": [{"progress": {"processed": 1, "total": 2}}]}),
+    # So does a progress report the bar cannot use.
+    (_counts_routes([_job("a", "processing", {"processed": 1, "total": 2}),
+                     _job("b", "processing", {"processed": -1, "total": 2})]),
      {"processing": 2, "pending": 0, "done": None, "total": None}),
     # A failed bank poll is not an idle bank.
-    (_counts_routes({"total": 1, "operations": [{"progress": {"processed": 1, "total": 2}}]},
-                   hermes_pending=None),
+    (_counts_routes([_job("a", "processing", {"processed": 1, "total": 2})], hermes_page_ok=False),
      None),
 ])
 def test_hindsight_counts_filtered_jobs_and_running_progress(routes, expected):
@@ -185,8 +200,8 @@ def test_hindsight_counts_filtered_jobs_and_running_progress(routes, expected):
 
 
 def test_hindsight_counts_poll_every_configured_route():
-    routes = _counts_routes({"total": 1, "operations": [{"progress": {"processed": 4, "total": 12}}]},
-                            hermes_pending={"total": 2})
+    routes = _counts_routes([_job("a", "processing", {"processed": 4, "total": 12}),
+                             _job("b", "pending"), _job("c", "pending")])
     requested = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -210,6 +225,6 @@ def test_hindsight_counts_poll_every_configured_route():
             thread.join()
 
     assert actual == {"processing": 1, "pending": 2, "done": 4, "total": 12}
-    # The running jobs are read twice per bank to bracket the pending read.
+    # Per bank: both filtered lists, the unfiltered page, both lists again.
     assert set(requested) == set(routes)
-    assert len(requested) == 1 + 2 * 3
+    assert len(requested) == 1 + 2 * 5

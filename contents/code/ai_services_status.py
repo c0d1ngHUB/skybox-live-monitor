@@ -13,16 +13,20 @@ from http.client import HTTPException
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from time import monotonic
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 TIMEOUT = 2.5
 HINDSIGHT_URL = "http://127.0.0.1:9177"
-# Bracketed reads per bank before a moving queue is reported as unknown.
+# Reads per bank before a moving queue is reported as unknown.
 SNAPSHOT_ATTEMPTS = 3
+# The operations list's largest page (the API rejects limit > 100).
+OPERATIONS_PAGE = 100
+ACTIVE_STATES = ("pending", "processing")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -88,6 +92,63 @@ def _operation_progress(operations: list) -> tuple[int, int] | None:
     return done, total
 
 
+def parse_time(value: object) -> datetime | None:
+    """An ISO-8601 stamp from the API as an aware datetime, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _job_state(row: dict) -> tuple:
+    """What a job looked like on one read; any status change or progress write alters it."""
+    return row.get("status"), row.get("updated_at"), row.get("retry_count")
+
+
+def _reconcile(
+    snapshot: tuple[list[dict], bool],
+    before: tuple[dict[str, dict], bool],
+    after: tuple[dict[str, dict], bool],
+) -> tuple[int, int, int | None, int | None] | None:
+    """``(pending, running, done, total)`` at the moment of ``snapshot``, or None.
+
+    ``snapshot`` is the unfiltered page; ``before``/``after`` are the queued and
+    running jobs read right before and right after it. None means the reads do
+    not pin down one state of the queue, so the caller reads again.
+    """
+    rows, complete = snapshot
+    active = {row["id"]: row for row in rows if row["status"] in ACTIVE_STATES}
+    if not complete:
+        before_rows, before_complete = before
+        after_rows, after_complete = after
+        if not (before_complete and after_complete):
+            # Too many queued jobs to see them all beside the page.
+            return None
+        oldest = min(cast(datetime, parse_time(row["created_at"])) for row in rows)
+        listed = {row["id"] for row in rows}
+        for job_id in before_rows.keys() | after_rows.keys():
+            if job_id in listed:
+                continue  # the page itself says what this job was doing
+            first, last = before_rows.get(job_id), after_rows.get(job_id)
+            created = cast(datetime, parse_time(cast(dict, last or first)["created_at"]))
+            if created > oldest:
+                # The page holds every job newer than its oldest one, so a newer job
+                # missing from it did not exist yet when the page was read.
+                continue
+            # Older than the page: count it only if it held still around the page.
+            if first is None or last is None or _job_state(first) != _job_state(last):
+                return None
+            active[job_id] = last
+    pending = sum(1 for row in active.values() if row["status"] == "pending")
+    running = [row for row in active.values() if row["status"] == "processing"]
+    summed = _operation_progress(running) if running else None
+    done, total = summed if summed is not None else (None, None)
+    return pending, len(running), done, total
+
+
 def hindsight_consolidation_counts(base_url: str = HINDSIGHT_URL) -> dict[str, int | None] | None:
     """Count jobs, not facts, over every bank visible to the local API.
 
@@ -113,60 +174,83 @@ def hindsight_consolidation_counts(base_url: str = HINDSIGHT_URL) -> dict[str, i
     # Don't start new requests after a slow API has consumed the poll budget.
     deadline = monotonic() + 5
 
-    def operations_url(bank_id: str, status: str, limit: int) -> str:
-        return f"{url}/{quote(bank_id, safe='')}/operations?type=consolidation&status={status}&limit={limit}"
+    def operations_url(bank_id: str, status: str | None) -> str:
+        query = f"type=consolidation&limit={OPERATIONS_PAGE}"
+        if status is not None:
+            query = f"type=consolidation&status={status}&limit={OPERATIONS_PAGE}"
+        return f"{url}/{quote(bank_id, safe='')}/operations?{query}"
 
-    def get_pending(bank_id: str) -> int | None:
+    def read_rows(bank_id: str, status: str | None) -> tuple[list[dict], bool] | None:
+        """One page of jobs as ``(rows, complete)``; ``None`` when the read failed.
+
+        ``complete`` says the page holds every job matching the filter. It is
+        judged by the page itself -- fewer rows than the limit -- because the
+        API answers ``total`` from a second, separate query.
+        """
         if monotonic() >= deadline:
             return None
-        payload = fetch_json(operations_url(bank_id, "pending", 1))
-        total = payload.get("total") if isinstance(payload, dict) else None
-        return total if type(total) is int and total >= 0 else None
+        payload = fetch_json(operations_url(bank_id, status))
+        operations = payload.get("operations") if isinstance(payload, dict) else None
+        if not isinstance(operations, list):
+            return None
+        rows: list[dict] = []
+        for row in operations:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+                return None
+            if not isinstance(row.get("status"), str) or parse_time(row.get("created_at")) is None:
+                return None
+            rows.append(row)
+        if len({row["id"] for row in rows}) != len(rows):
+            return None
+        return rows, len(rows) < OPERATIONS_PAGE
 
-    def get_processing(bank_id: str) -> tuple[tuple, int, int | None, int | None] | None:
-        """Running jobs as ``(identity, count, done, total)``; ``identity`` compares two reads."""
-        if monotonic() >= deadline:
-            return None
-        # Running jobs are few; fetch their rows to read the live progress fields.
-        payload = fetch_json(operations_url(bank_id, "processing", 100))
-        if not isinstance(payload, dict):
-            return None
-        total = payload.get("total")
-        if type(total) is not int or total < 0:
-            return None
-        operations = payload.get("operations")
-        rows = operations if isinstance(operations, list) else []
-        identity = (total, tuple(sorted(str(row.get("id")) for row in rows if isinstance(row, dict))))
-        if total == 0 or not isinstance(operations, list) or len(operations) != total:
-            # The count stands; the progress sum needs every running job in hand.
-            return identity, total, None, None
-        summed = _operation_progress(operations)
-        if summed is None:
-            return identity, total, None, None
-        return identity, total, summed[0], summed[1]
+    def read_active(bank_id: str) -> tuple[dict[str, dict], bool] | None:
+        """Queued and running jobs by id, from the two filtered lists."""
+        active: dict[str, dict] = {}
+        complete = True
+        for status in ACTIVE_STATES:
+            page = read_rows(bank_id, status)
+            if page is None:
+                return None
+            rows, page_complete = page
+            if any(row["status"] != status for row in rows):
+                return None
+            complete = complete and page_complete
+            for row in rows:
+                active[row["id"]] = row
+        return active, complete
 
     def get_bank(bank_id: str) -> tuple[int, int, int | None, int | None] | None:
         """One consistent ``(pending, running, done, total)`` reading of a bank.
 
-        The API filters on ONE status per request, so "wartet" and "läuft" come
-        from two reads. A job that starts between them used to show up in both
-        (counted twice) or in neither (missing). The pending read is therefore
-        bracketed by two reads of the running jobs: when both name the same jobs,
-        the pending count was read while that set of running jobs stood, so the
-        pair is one state of the queue. Otherwise the bracket is read again.
-        (A job falling back from "läuft" to "wartet" -- a retry or a released
-        claim -- changes the running set as well and is caught the same way.
-        Only falling back AND restarting inside one bracket of a few
-        milliseconds would slip through.)
+        The API filters on ONE status per request, so "wartet" and "läuft" read
+        from two filtered lists come from two moments: a job that changed status
+        between them was counted twice or not at all, and no bracketing of those
+        two reads can rule that out. The counts therefore come from ONE unfiltered
+        page of the bank's consolidation jobs -- a single query, so every status
+        on it belongs to the same state of the queue.
+
+        That page holds the newest ``OPERATIONS_PAGE`` jobs. When the bank has
+        more, a job older than the page (a retried one, say) could still be
+        queued or running at that moment. The filtered lists read right before
+        and right after the page find such jobs; one is counted only when both
+        reads show it unchanged (same status, same ``updated_at`` -- Hindsight
+        stamps every status change and progress write there), because then its
+        status at the moment of the page is known. Otherwise the poll is read
+        again, and a queue that never holds still reads as unknown. (The one
+        case this cannot see is a job older than the page that changes status
+        at least twice inside the few milliseconds around it, so that neither
+        filtered read finds it queued or running.)
         """
         for _ in range(SNAPSHOT_ATTEMPTS):
-            before = get_processing(bank_id)
-            pending = get_pending(bank_id) if before is not None else None
-            after = get_processing(bank_id) if pending is not None else None
-            if before is None or pending is None or after is None:
+            before = read_active(bank_id)
+            snapshot = read_rows(bank_id, None) if before is not None else None
+            after = read_active(bank_id) if snapshot is not None else None
+            if before is None or snapshot is None or after is None:
                 return None
-            if before[0] == after[0]:
-                return pending, after[1], after[2], after[3]
+            reading = _reconcile(snapshot, before, after)
+            if reading is not None:
+                return reading
         # The queue kept moving through every attempt: no count is better than a wrong one.
         return None
 
