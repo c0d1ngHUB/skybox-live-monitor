@@ -1216,27 +1216,31 @@ PlasmoidItem {
                 clip: true
 
                 SectionHeading { id: networkTitle; anchors.left: parent.left; anchors.top: parent.top; text: "NETZWERK" }
-                Column {
-                    id: networkDataBlock
-                    anchors.right: parent.right; anchors.top: networkTitle.bottom; anchors.topMargin: 22; spacing: 4
-                    Row {
-                        id: networkLiveValues
-                        anchors.right: parent.right; spacing: 16
-                        Text { text: "↓ " + root.networkLiveLabel("down"); color: root.cyan; font.family: "DejaVu Sans Mono"; font.bold: true; font.pixelSize: 14 }
-                        Text { text: "↑ " + root.networkLiveLabel("upload"); color: root.violet; font.family: "DejaVu Sans Mono"; font.bold: true; font.pixelSize: 14 }
-                    }
-                }
 
                 Row {
                     anchors.left: parent.left; anchors.right: parent.right
-                    anchors.top: networkDataBlock.bottom; anchors.topMargin: 10
+                    anchors.top: networkTitle.bottom; anchors.topMargin: 22
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 24
                     spacing: 12
 
                     // Download sub-chart (P3: filled-area style for better visibility)
                     Item {
                         width: (parent.width - 12) / 2; height: parent.height
-                        Text { id: downCaption; anchors.left: parent.left; anchors.top: parent.top; text: "DOWNLOAD · " + root.networkAxisUnit("down"); color: root.cyan; font.family: "DejaVu Sans Mono"; font.pixelSize: networkTitle.font.pixelSize - 4; font.bold: true }
+                        Text {
+                            id: downCaption
+                            anchors.left: parent.left; anchors.top: parent.top
+                            anchors.right: downRate.left; anchors.rightMargin: 8
+                            elide: Text.ElideRight
+                            text: "DOWNLOAD · " + root.networkAxisUnit("down")
+                            color: root.cyan; font.family: "DejaVu Sans Mono"
+                            font.pixelSize: networkTitle.font.pixelSize - 4; font.bold: true
+                        }
+                        Text {
+                            id: downRate;
+                            anchors.right: parent.right; anchors.baseline: downCaption.baseline
+                            text: root.networkLiveLabel("down")
+                            color: root.cyan; font.family: "DejaVu Sans Mono"; font.bold: true; font.pixelSize: 18
+                        }
                         Canvas {
                             id: downGraph
                             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -1308,7 +1312,21 @@ PlasmoidItem {
                     // Upload sub-chart (P3: filled-area style)
                     Item {
                         width: (parent.width - 12) / 2; height: parent.height
-                        Text { id: upCaption; anchors.left: parent.left; anchors.top: parent.top; text: "UPLOAD · " + root.networkAxisUnit("upload"); color: root.violet; font.family: "DejaVu Sans Mono"; font.pixelSize: networkTitle.font.pixelSize - 4; font.bold: true }
+                        Text {
+                            id: upCaption
+                            anchors.left: parent.left; anchors.top: parent.top
+                            anchors.right: upRate.left; anchors.rightMargin: 8
+                            elide: Text.ElideRight
+                            text: "UPLOAD · " + root.networkAxisUnit("upload")
+                            color: root.violet; font.family: "DejaVu Sans Mono"
+                            font.pixelSize: networkTitle.font.pixelSize - 4; font.bold: true
+                        }
+                        Text {
+                            id: upRate;
+                            anchors.right: parent.right; anchors.baseline: upCaption.baseline
+                            text: root.networkLiveLabel("upload")
+                            color: root.violet; font.family: "DejaVu Sans Mono"; font.bold: true; font.pixelSize: 18
+                        }
                         Canvas {
                             id: upGraph
                             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
