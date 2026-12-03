@@ -1236,11 +1236,11 @@ PlasmoidItem {
                     // Download sub-chart (P3: filled-area style for better visibility)
                     Item {
                         width: (parent.width - 12) / 2; height: parent.height
-                        Text { anchors.left: parent.left; anchors.top: parent.top; anchors.topMargin: -2; text: "DOWNLOAD · " + root.networkAxisUnit("down"); color: root.cyan; font.family: "DejaVu Sans Mono"; font.pixelSize: 14; font.bold: true }
+                        Text { id: downCaption; anchors.left: parent.left; anchors.top: parent.top; text: "DOWNLOAD · " + root.networkAxisUnit("down"); color: root.cyan; font.family: "DejaVu Sans Mono"; font.pixelSize: networkTitle.font.pixelSize - 4; font.bold: true }
                         Canvas {
                             id: downGraph
-                            anchors.fill: parent
-                            anchors.topMargin: 16
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            anchors.top: downCaption.bottom; anchors.topMargin: 3
                             anchors.bottomMargin: 24
                             onPaint: {
                                 var ctx = getContext("2d"); ctx.reset()
@@ -1308,11 +1308,11 @@ PlasmoidItem {
                     // Upload sub-chart (P3: filled-area style)
                     Item {
                         width: (parent.width - 12) / 2; height: parent.height
-                        Text { anchors.left: parent.left; anchors.top: parent.top; anchors.topMargin: -2; text: "UPLOAD · " + root.networkAxisUnit("upload"); color: root.violet; font.family: "DejaVu Sans Mono"; font.pixelSize: 14; font.bold: true }
+                        Text { id: upCaption; anchors.left: parent.left; anchors.top: parent.top; text: "UPLOAD · " + root.networkAxisUnit("upload"); color: root.violet; font.family: "DejaVu Sans Mono"; font.pixelSize: networkTitle.font.pixelSize - 4; font.bold: true }
                         Canvas {
                             id: upGraph
-                            anchors.fill: parent
-                            anchors.topMargin: 16
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            anchors.top: upCaption.bottom; anchors.topMargin: 3
                             anchors.bottomMargin: 24
                             onPaint: {
                                 var ctx = getContext("2d"); ctx.reset()
