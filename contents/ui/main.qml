@@ -85,7 +85,7 @@ PlasmoidItem {
     property real obsReferencedPct: -1
     property real obsAvgProofs: -1
     property bool obsHealthUnavailable: true
-    // The helper's error word behind obsHealthUnavailable ("unreachable", "incomplete", ...).
+    // The helper's error word behind obsHealthUnavailable ("unreachable", "unconfigured", "no_bank").
     property string obsHealthReason: "unreachable"
 
     // df(1) view, read by contents/code/disk_usage.py. The Plasma sensors cannot
@@ -426,14 +426,15 @@ PlasmoidItem {
         ].join("\n")
     }
 
-    // Why the row has no figures, from the helper's error word. A bank that moved
-    // during the read is not an unreachable API: it is read again on the next poll.
+    // Why the row has no figures, from the helper's error word. The helper reads
+    // the bank from Hindsight's database in one snapshot, so each word names a
+    // different thing to look at.
     function obsUnavailableText() {
-        if (root.obsHealthReason === "incomplete")
-            return "KEIN EINHEITLICHER BANKSTAND -- DIE BANK ÄNDERTE SICH WÄHREND DER ABFRAGE"
-        if (root.obsHealthReason === "unverifiable")
-            return "BANKSTAND NICHT PRÜFBAR -- DIE API LIEFERT KEINE SCHREIBMARKE"
-        return "API NICHT ERREICHBAR"
+        if (root.obsHealthReason === "unconfigured")
+            return "KEIN ZUGANG ZUR HINDSIGHT-DATENBANK -- PG0-INSTANZ ODER PSQL FEHLT"
+        if (root.obsHealthReason === "no_bank")
+            return "BANK NICHT VORHANDEN"
+        return "HINDSIGHT-DATENBANK NICHT ERREICHBAR"
     }
 
     // One reset path for both failure modes (unreachable API, malformed payload):
@@ -1655,7 +1656,7 @@ PlasmoidItem {
             try { payload = JSON.parse(buffer.trim()) } catch (error) { payload = null }
             buffer = ""
             disconnectSource(source)
-            // Explicit drift signal: an unreachable API or malformed payload
+            // Explicit drift signal: an unreadable bank or malformed payload
             // resets the card instead of leaving stale numbers on screen.
             if (!payload || payload.error) {
                 root.resetObsHealth()

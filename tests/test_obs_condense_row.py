@@ -102,15 +102,16 @@ console.log(obsCondenseDetail());
     return subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def test_row_tooltip_tells_a_moving_bank_from_an_unreachable_api():
-    # The helper reports "incomplete" when the bank changed during the read: no
-    # figure, but the API answered. Saying "unreachable" there would send the
-    # reader after the wrong problem.
-    assert _unavailable_detail('"unreachable"') == "API NICHT ERREICHBAR"
-    assert _unavailable_detail('"incomplete"') == (
-        "KEIN EINHEITLICHER BANKSTAND -- DIE BANK \u00c4NDERTE SICH W\u00c4HREND DER ABFRAGE")
-    assert _unavailable_detail('"unverifiable"') == (
-        "BANKSTAND NICHT PR\u00dcFBAR -- DIE API LIEFERT KEINE SCHREIBMARKE")
+def test_row_tooltip_names_why_the_bank_could_not_be_read():
+    # The helper reads the bank from Hindsight's database in one snapshot. Each
+    # error word points at a different thing to fix, so the tooltip keeps them apart.
+    assert _unavailable_detail('"unreachable"') == "HINDSIGHT-DATENBANK NICHT ERREICHBAR"
+    assert _unavailable_detail('"unconfigured"') == (
+        "KEIN ZUGANG ZUR HINDSIGHT-DATENBANK -- PG0-INSTANZ ODER PSQL FEHLT")
+    assert _unavailable_detail('"no_bank"') == "BANK NICHT VORHANDEN"
+    # A moving bank is no longer a reason: one snapshot cannot be mixed.
+    assert _unavailable_detail('"incomplete"') == "HINDSIGHT-DATENBANK NICHT ERREICHBAR"
+    assert "KEIN EINHEITLICHER BANKSTAND" not in QML.read_text()
     text = QML.read_text()
     assert 'root.obsHealthReason = payload && typeof payload.error === "string" ? payload.error : "unreachable"' in text
     reset = text[text.index('    function resetObsHealth()'):text.index('    function gpuPowerText(')]

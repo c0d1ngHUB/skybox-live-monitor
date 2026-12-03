@@ -75,14 +75,10 @@ Memory figures use one unit family everywhere (GiB / MiB).
   a completed service poll; root disk capacity comes exclusively from the same
   statvfs reading as its used/free values
 - The Hindsight status card shows running and queued consolidation **jobs**, not
-  fact counts. It polls the local operations API across all visible banks every
-  15 seconds. An incomplete or failed poll shows **KEINE DATEN**, not zero jobs.
-  Queued and running jobs are counted from one unfiltered page of the bank's
-  consolidation jobs -- a single read, so a job changing status during the poll
-  is counted exactly once. Jobs older than that page (the API's 100 newest) are
-  taken from the filtered lists read right before and after it, and only when
-  both reads show them unchanged; otherwise the poll is repeated, and a queue
-  that never holds still reads as KEINE DATEN.
+  fact counts, over every bank, every 15 seconds. They are counted in ONE SQL
+  statement against Hindsight's local Postgres (one MVCC snapshot), so a job
+  changing status during the poll is counted exactly once and no two banks are
+  read at different moments. A failed read shows **KEINE DATEN**, not zero jobs.
 - Hindsight observation health: the card reports the quality signals that
   survive a bank rebuild — **MERGE** (share of observations that merged more than
   one raw fact; higher is better, because consolidation that never merges only
@@ -105,15 +101,22 @@ Memory figures use one unit family everywhere (GiB / MiB).
   (`contents/code/hindsight_observation_health.py --orphan-audit` prints the sampled
   rows). The frozen pre-reset reference (1009 observations, 37.6% merges) was dropped
   in favour of a rolling merge trend of the card's own polls, which is memory only
-  and restarts with the widget. Every figure is a share of the whole bank: the
-  helper pages the list API (which trims each page to 1,000 rows) up to its
-  `total` and counts each row once. Paging is no snapshot, so the pass is
-  bracketed by two reads of a write witness — the bank's stats (row counts per
-  type, newest `updated_at` and `consolidated_at`, waiting and failed facts) and
-  every row written in the 10 minutes before the pass — and the rows must
-  reproduce that witness. A write during the pass means a re-read; a bank that
-  keeps moving reports `incomplete` and the row shows **KEIN EINHEITLICHER
-  BANKSTAND** instead of figures mixed from two states.
+  and restarts with the widget. Every figure is a share of the whole bank, read
+  in ONE SQL statement inside a `REPEATABLE READ READ ONLY` transaction, so all
+  figures belong to one committed state of the bank. The list API cannot give
+  that: it trims each page to 1,000 rows and every page is a different moment.
+  Without database access the row says why instead of showing figures
+  (**KEIN ZUGANG ZUR HINDSIGHT-DATENBANK**, **HINDSIGHT-DATENBANK NICHT
+  ERREICHBAR**, **BANK NICHT VORHANDEN**).
+- Hindsight database access (`contents/code/hindsight_db.py`): both Hindsight
+  helpers read the embedded pg0 instance's connection details from
+  `~/.pg0/instances/hindsight-embed-hermes/instance.json` at run time
+  (`HINDSIGHT_PG0_INSTANCE`, `PG0_HOME`, `HINDSIGHT_DB_SCHEMA`, `SKYBOX_PSQL`
+  override), contact `127.0.0.1` only, pass the password to `psql` through its
+  environment only, and run read-only sessions with a statement timeout. The
+  snapshot tests (`tests/test_hindsight_db.py`) start a throwaway PostgreSQL and
+  commit concurrent writes in the middle of the helpers' statement; CI sets
+  `SKYBOX_REQUIRE_PG=1` so they cannot silently skip.
 - Manual **Qwen 3.8 start/stop button** in the KI-DIENSTE (AI services) header. It reads the
   real Qwen server unit (not the always-on gateway), treats a sleeping model as
   still ON, and calls the existing `~/.local/bin/qwen38-start` / `qwen38-stop`

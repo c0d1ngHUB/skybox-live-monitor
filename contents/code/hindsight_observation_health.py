@@ -45,10 +45,11 @@ in one place instead of being duplicated as magic values in QML.
 Context values stay in the tooltip only: the all-time tagless/single-proof
 percentages are diluted by every row ever written.
 
-Localhost only: it reads the local Hindsight API. No credentials, no writes to
-the bank, no remote traffic (``stats?refresh=true`` only makes the API recompute
-its own short-lived stats cache). Never invokes a model, so polling it costs no
-inference tokens -- everything here is counted from rows the API already returns.
+Localhost only, read-only: the rows come straight from Hindsight's local
+Postgres in one snapshot (``hindsight_db``) -- the list API pages the bank and
+cannot give one consistent state of it. One read-only transaction, no writes,
+no remote traffic, no credentials stored or printed. Never invokes a model, so
+polling it costs no inference tokens.
 """
 
 from __future__ import annotations
@@ -58,26 +59,15 @@ import os
 import re
 import statistics
 import sys
-import urllib.error
-import urllib.request
-from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
+from datetime import datetime, timezone
+from pathlib import Path
 
-API = os.environ.get("HINDSIGHT_API_URL", "http://127.0.0.1:9177").rstrip("/")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hindsight_db  # noqa: E402  (sibling helper module)
+
 BANK = os.environ.get("HINDSIGHT_HEALTH_BANK", "hermes")
-TIMEOUT = 10.0
-# Requested page size. The API trims it to its own maximum (1,000), so the loop
-# advances by the rows actually returned and stops on ``total``, never on a
-# short page.
-PAGE = 1000
-SCOPES_PAGE = 1000
-# A pass that a concurrent write disturbed is read again, at most this often.
-COLLECT_ATTEMPTS = 3
-MAX_ROWS = 2_000_000
-# Rows written this long before a pass are re-read around it (``_bank_witness``).
-# It bounds how long a Hindsight write transaction may run and still be noticed;
-# its writes are short, the LLM calls run outside any transaction.
-WRITE_LOOKBACK_SECONDS = 600
+# Server-side cap for the bank read (about 1 s for 54,000 rows).
+QUERY_TIMEOUT_SECONDS = 30.0
 
 RAW_FACT_TYPES = ("world", "experience")
 
@@ -105,16 +95,6 @@ ORPHAN_VERBATIM_CHARS = 40
 # version strings) appear all over the bank and would make unrelated rows look
 # related, so they are filtered out after the match.
 TOKEN_RE = re.compile(r"[0-9A-Za-z_.\-/]{%d,}" % ORPHAN_TOKEN_MIN_LEN)
-
-
-def fetch_json(url: str):
-    try:
-        request = urllib.request.Request(url, headers={"User-Agent": "hindsight-observation-health/1.0"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(request, timeout=TIMEOUT) as response:
-            return json.loads(response.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, urllib.error.HTTPError, ValueError, TimeoutError, OSError):
-        return None
 
 
 def parse_timestamp(value: object) -> datetime | None:
@@ -179,198 +159,53 @@ def even_sample(entries: list, size: int) -> list:
     return picked
 
 
-def _read_pages(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
-    """Every page of the bank once; ``(items, None)`` only when they add up to ``total``.
+# One statement, one snapshot (see ``hindsight_db``). The columns and their
+# JSON shape mirror the list API's rows, so ``summarize`` reads either; the
+# order is the API's too, so the deterministic orphan sample stays comparable.
+BANK_SQL = """
+SELECT json_build_object(
+  'bank', EXISTS (SELECT 1 FROM :"schema".banks WHERE bank_id = :'bank'),
+  'rows', COALESCE((
+    SELECT json_agg(json_build_object(
+             'id', m.id::text,
+             'fact_type', m.fact_type,
+             'text', m.text,
+             'tags', COALESCE(m.tags::text[], '{}'::text[]),
+             'proof_count', COALESCE(m.proof_count, 1),
+             'source_memory_ids', COALESCE(m.source_memory_ids::text[], '{}'::text[]),
+             'consolidated_at', m.consolidated_at,
+             'consolidation_failed_at', m.consolidation_failed_at,
+             'mentioned_at', m.mentioned_at,
+             'date', m.event_date,
+             'updated_at', m.updated_at)
+           ORDER BY m.mentioned_at DESC NULLS LAST, m.created_at DESC, m.id)
+    FROM :"schema".memory_units AS m
+    WHERE m.bank_id = :'bank'), '[]'::json))
+"""
 
-    The API trims ``limit`` to its own page size (1,000 on 2026-12-03) and says
-    so only through ``total``. A short page is therefore NOT the end: paging
-    stops when the offset reaches ``total``. Offset paging over a list sorted
-    newest first shifts while Hindsight writes, so a pass whose rows -- counted
-    once per id -- do not add up to an unchanged ``total`` is not a whole bank.
-    Adding up is necessary, not sufficient: a row replaced by another across a
-    page boundary leaves ``total`` and the id count intact. ``_collect_once``
-    rules that out.
+
+def collect_bank(bank: str = BANK, conn=None) -> tuple[list[dict] | None, str | None]:
+    """Every row of the bank from ONE committed state; ``(rows, None)`` or ``(None, reason)``.
+
+    Every number on the card is a share of the WHOLE bank, so the rows must be
+    the whole bank at one moment: a first page alone read as ERFASST 100 % from
+    1,000 of 53,566 rows, and pages read one after another mix states that
+    never existed. One SQL statement sees one MVCC snapshot, so neither can
+    happen. ``reason`` is ``unconfigured`` (no database access found),
+    ``unreachable`` (the query failed) or ``no_bank``.
     """
-    items: list[dict] = []
-    seen: set[str] = set()
-    expected = None
-    offset = 0
-    while True:
-        page = fetch_json(f"{api}/v1/default/banks/{bank}/memories/list?limit={PAGE}&offset={offset}")
-        if not isinstance(page, dict):
-            return None, "unreachable"
-        batch = page.get("items")
-        if batch is None:
-            batch = page.get("memories")
-        total = page.get("total")
-        if not isinstance(batch, list) or type(total) is not int or total < 0:
-            return None, "incomplete"
-        if expected is None:
-            expected = total
-        elif total != expected:
-            return None, "incomplete"
-        for entry in batch:
-            if not isinstance(entry, dict):
-                continue
-            key = entry.get("id")
-            if key is not None:
-                key = str(key)
-                if key in seen:
-                    continue
-                seen.add(key)
-            items.append(entry)
-        offset += len(batch)
-        if offset >= expected or not batch:
-            break
-        if offset > MAX_ROWS:  # runaway guard
-            return None, "incomplete"
-    if len(items) != expected:
-        return None, "incomplete"
-    return items, None
-
-
-def _stamp_key(value: object) -> datetime | None | str:
-    """A timestamp in comparable form; an unparseable one stays a distinct string."""
-    parsed = parse_timestamp(value)
-    if parsed is not None:
-        return parsed
-    return None if value is None else f"invalid:{value!r}"
-
-
-def _bank_witness(api: str, bank: str, since: str) -> tuple[dict | None, str | None]:
-    """What every write to the bank changes, read in two requests.
-
-    * ``stats?refresh=true`` -- the row count per fact type, the newest
-      ``updated_at`` and ``consolidated_at`` in the bank, and how many raw facts
-      wait for or failed consolidation. The last four come from one query.
-      Hindsight stamps ``updated_at`` on every write to a memory; only the
-      consolidation bookkeeping leaves it alone and is covered by the other
-      fields instead. Deleting a row changes a count.
-    * every row written since ``since`` (``time_field=updated_at``). A write
-      transaction stamps the time it STARTED, so one that began before the
-      pass but committed during it can sit below the newest stamp; it still
-      shows up here as a new or changed row.
-    """
-    stats = fetch_json(f"{api}/v1/default/banks/{bank}/stats?refresh=true")
-    if not isinstance(stats, dict):
-        return None, "unreachable"
-    nodes = stats.get("nodes_by_fact_type")
-    pending, failed = stats.get("pending_consolidation"), stats.get("failed_consolidation")
-    if (
-        not isinstance(nodes, dict)
-        or any(not isinstance(key, str) or type(count) is not int or count < 0 for key, count in nodes.items())
-        or "last_memory_write_at" not in stats
-        or "last_consolidated_at" not in stats
-        or type(pending) is not int
-        or type(failed) is not int
-    ):
-        # An API without these fields cannot say whether the bank moved.
-        return None, "unverifiable"
-    recent = fetch_json(
-        f"{api}/v1/default/banks/{bank}/memories/list?time_field=updated_at"
-        f"&start_date={quote(since, safe='')}&limit={PAGE}&offset=0"
-    )
-    if not isinstance(recent, dict):
-        return None, "unreachable"
-    rows, total = recent.get("items"), recent.get("total")
-    if not isinstance(rows, list) or type(total) is not int or len(rows) != total:
-        # More recent writes than one page, or they moved under the read.
-        return None, "incomplete"
-    written: set[tuple[str, str]] = set()
-    for row in rows:
-        if not isinstance(row, dict) or row.get("id") is None or not isinstance(row.get("updated_at"), str):
-            return None, "unverifiable"
-        written.add((str(row["id"]), row["updated_at"]))
-    return {
-        "nodes": {key: count for key, count in nodes.items() if count},
-        "last_write": _stamp_key(stats["last_memory_write_at"]),
-        "last_consolidated": _stamp_key(stats["last_consolidated_at"]),
-        "pending": pending,
-        "failed": failed,
-        "written": frozenset(written),
-    }, None
-
-
-def _matches_witness(items: list[dict], witness: dict) -> bool:
-    """Whether the rows read are exactly the bank the witness describes.
-
-    The witness aggregates are recomputed from the rows: the same counts per
-    fact type, the same newest stamps, the same waiting and failed facts, and
-    every recently written row in the version that was written.
-    """
-    nodes: dict[str, int] = {}
-    newest_write = newest_consolidated = None
-    pending = failed = 0
-    stamps: dict[str, object] = {}
-    for entry in items:
-        fact_type = str(entry.get("fact_type") or "")
-        nodes[fact_type] = nodes.get(fact_type, 0) + 1
-        written = parse_timestamp(entry.get("updated_at"))
-        if written is not None and (newest_write is None or written > newest_write):
-            newest_write = written
-        consolidated = parse_timestamp(entry.get("consolidated_at"))
-        if consolidated is not None and (newest_consolidated is None or consolidated > newest_consolidated):
-            newest_consolidated = consolidated
-        if fact_type in RAW_FACT_TYPES:
-            if entry.get("consolidation_failed_at") is not None:
-                failed += 1
-            elif entry.get("consolidated_at") is None:
-                pending += 1
-        if entry.get("id") is not None:
-            stamps[str(entry["id"])] = entry.get("updated_at")
-    return (
-        nodes == witness["nodes"]
-        and newest_write == witness["last_write"]
-        and newest_consolidated == witness["last_consolidated"]
-        and pending == witness["pending"]
-        and failed == witness["failed"]
-        and all(stamps.get(row_id) == stamp for row_id, stamp in witness["written"])
-    )
-
-
-def _collect_once(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
-    """One whole, consistent read of the bank; ``(items, None)`` or ``(None, reason)``.
-
-    The list API offers no snapshot across pages, so the pass is bracketed by
-    two reads of a write witness (``_bank_witness``). Only when both agree did
-    no write land during the pass, and the rows are accepted only when they
-    reproduce that witness themselves. Anything else is ``incomplete``: the card
-    shows no figure rather than one taken from a bank state that never existed.
-    """
-    since = (datetime.now(timezone.utc) - timedelta(seconds=WRITE_LOOKBACK_SECONDS)).isoformat()
-    before, reason = _bank_witness(api, bank, since)
-    if before is None:
+    value, reason = hindsight_db.query_json(BANK_SQL, {"bank": bank}, QUERY_TIMEOUT_SECONDS, conn)
+    if reason is not None:
         return None, reason
-    items, reason = _read_pages(api, bank)
-    if items is None:
-        return None, reason
-    after, reason = _bank_witness(api, bank, since)
-    if after is None:
-        return None, reason
-    if before != after or not _matches_witness(items, after):
-        return None, "incomplete"
-    return items, None
+    if not isinstance(value, dict) or not isinstance(value.get("rows"), list):
+        return None, hindsight_db.UNREACHABLE
+    if value.get("bank") is not True:
+        return None, "no_bank"
+    return [row for row in value["rows"] if isinstance(row, dict)], None
 
 
-def collect_bank(api: str, bank: str) -> tuple[list[dict] | None, str | None]:
-    """The whole bank, retried when a write moved rows between pages.
-
-    Returns ``(None, reason)`` rather than a partial bank: every number on the
-    card is a share of the WHOLE bank, so a first page alone would read as a
-    bank-wide figure (it showed ERFASST 100 % from 1,000 of 53,566 rows).
-    """
-    reason = "incomplete"
-    for _ in range(COLLECT_ATTEMPTS):
-        items, reason = _collect_once(api, bank)
-        if items is not None:
-            return items, None
-        if reason == "unreachable":
-            break
-    return None, reason
-
-
-def collect(api: str, bank: str) -> list[dict] | None:
-    return collect_bank(api, bank)[0]
+def collect(bank: str = BANK) -> list[dict] | None:
+    return collect_bank(bank)[0]
 
 
 def split_memories(items: list[dict]) -> tuple[list[dict], list[dict], set[str], list[dict]]:
@@ -390,44 +225,24 @@ def split_memories(items: list[dict]) -> tuple[list[dict], list[dict], set[str],
     return observations, raw_facts, referenced, orphan_entries
 
 
-def collect_scope_stats(api: str, bank: str) -> dict | None:
+def scope_stats(observations: list[dict]) -> dict:
     """Count observation-scope tag sets and how the observations distribute over them.
 
     This is the signal that says whether consolidation even has a merge pool:
     ``observation_scopes`` comes from the source fact's tags, and merging only
     happens inside one scope, so a fragmented bank cannot merge.
 
-    Returns ``None`` when the API is unreachable, and ``{"scopes": None}``
-    when the endpoint exists but reports no rows and no total -- the caller must
-    then show ``?`` rather than inventing a zero.
+    A scope is an observation's tag list, sorted -- the same grouping as the
+    API's ``observations/scopes`` histogram -- counted from the rows of the one
+    snapshot the other figures come from, so the split cannot disagree with them.
     """
-    scopes: list[dict] = []
-    offset = 0
-    while True:
-        page = fetch_json(f"{api}/v1/default/banks/{bank}/observations/scopes?limit={SCOPES_PAGE}&offset={offset}")
-        if not isinstance(page, dict):
-            return None
-        batch = page.get("scopes")
-        if not isinstance(batch, list):
-            return {"scopes": None}
-        scopes.extend(entry for entry in batch if isinstance(entry, dict))
-        if len(batch) < SCOPES_PAGE:
-            break
-        offset += SCOPES_PAGE
-        if offset > 100000:  # runaway guard
-            break
+    histogram: dict[tuple[str, ...], int] = {}
+    for entry in observations:
+        scope = tuple(sorted(str(tag) for tag in (entry.get("tags") or [])))
+        histogram[scope] = histogram.get(scope, 0) + 1
 
-    total = None
-    reported = page.get("total")
-    if isinstance(reported, int):
-        total = reported
-    elif scopes:
-        total = len(scopes)
-
-    untagged = [entry for entry in scopes if not (entry.get("tags") or [])]
-    untagged_count = sum(int(entry.get("count") or 0) for entry in untagged)
-
-    counts = [int(entry.get("count") or 0) for entry in scopes]
+    untagged_count = histogram.get((), 0)
+    counts = list(histogram.values())
     largest = max(counts) if counts else 0
     summed = sum(counts)
 
@@ -435,13 +250,12 @@ def collect_scope_stats(api: str, bank: str) -> dict | None:
     # Consolidation can only merge inside one scope, so such a scope splits a pool
     # that already existed. The untagged scope is excluded from the comparison --
     # every tagged scope is a superset of it, which would flag a normal bank.
-    tagged_sets = [frozenset(entry.get("tags") or []) for entry in scopes]
-    tagged_sets = [tags for tags in tagged_sets if tags]
+    tagged_sets = [frozenset(scope) for scope in histogram if scope]
     drift_scopes = sum(1 for tags in tagged_sets if any(other < tags for other in tagged_sets))
 
     return {
-        "scope_total": total,
-        "untagged_scopes": len(untagged),
+        "scope_total": len(histogram),
+        "untagged_scopes": 1 if () in histogram else 0,
         "untagged_observations": untagged_count,
         "untagged_share_pct": _pct(untagged_count, summed),
         "drift_scopes": drift_scopes,
@@ -639,7 +453,7 @@ def orphan_audit_report(args: list[str]) -> int:
             except ValueError:
                 sample_size = ORPHAN_CHECK_SAMPLE
 
-    items, reason = collect_bank(API, BANK)
+    items, reason = collect_bank(BANK)
     if items is None:
         print(json.dumps({"error": reason}, separators=(",", ":")))
         return 1
@@ -657,23 +471,17 @@ def main(argv: list[str] | None = None) -> int:
     if "--orphan-audit" in args:
         return orphan_audit_report(args)
 
-    items, reason = collect_bank(API, BANK)
+    items, reason = collect_bank(BANK)
     if items is None:
-        # Explicit drift signal, mirroring the other helpers: an unreachable API
-        # or a bank that could not be read whole resets the card instead of
-        # leaving stale -- or first-page-only -- values on screen.
+        # Explicit drift signal, mirroring the other helpers: no database access,
+        # a failed query or a missing bank resets the card instead of leaving
+        # stale -- or partial -- values on screen.
         print(json.dumps({"error": reason}, separators=(",", ":")))
         return 1
     payload = summarize(items)
     payload["bank"] = BANK
-
-    # Scope stats are the fragmentation signal; they are optional so a broken
-    # scope endpoint degrades the card detail instead of blanking it entirely.
-    scope_stats = collect_scope_stats(API, BANK)
-    if scope_stats is not None:
-        payload.update(scope_stats)
-    else:
-        payload["scope_total"] = None
+    # Same snapshot as every other figure: the scope split of these observations.
+    payload.update(scope_stats(split_memories(items)[0]))
 
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
     return 0
