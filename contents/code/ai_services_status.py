@@ -21,6 +21,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 TIMEOUT = 2.5
 HINDSIGHT_URL = "http://127.0.0.1:9177"
+# Bracketed reads per bank before a moving queue is reported as unknown.
+SNAPSHOT_ATTEMPTS = 3
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -111,45 +113,75 @@ def hindsight_consolidation_counts(base_url: str = HINDSIGHT_URL) -> dict[str, i
     # Don't start new requests after a slow API has consumed the poll budget.
     deadline = monotonic() + 5
 
+    def operations_url(bank_id: str, status: str, limit: int) -> str:
+        return f"{url}/{quote(bank_id, safe='')}/operations?type=consolidation&status={status}&limit={limit}"
+
     def get_pending(bank_id: str) -> int | None:
         if monotonic() >= deadline:
             return None
-        payload = fetch_json(f"{url}/{quote(bank_id, safe='')}/operations?type=consolidation&status=pending&limit=1")
+        payload = fetch_json(operations_url(bank_id, "pending", 1))
         total = payload.get("total") if isinstance(payload, dict) else None
         return total if type(total) is int and total >= 0 else None
 
-    def get_processing(bank_id: str) -> tuple[int, int | None, int | None] | None:
+    def get_processing(bank_id: str) -> tuple[tuple, int, int | None, int | None] | None:
+        """Running jobs as ``(identity, count, done, total)``; ``identity`` compares two reads."""
         if monotonic() >= deadline:
             return None
         # Running jobs are few; fetch their rows to read the live progress fields.
-        payload = fetch_json(f"{url}/{quote(bank_id, safe='')}/operations?type=consolidation&status=processing&limit=100")
+        payload = fetch_json(operations_url(bank_id, "processing", 100))
         if not isinstance(payload, dict):
             return None
         total = payload.get("total")
         if type(total) is not int or total < 0:
             return None
         operations = payload.get("operations")
+        rows = operations if isinstance(operations, list) else []
+        identity = (total, tuple(sorted(str(row.get("id")) for row in rows if isinstance(row, dict))))
         if total == 0 or not isinstance(operations, list) or len(operations) != total:
             # The count stands; the progress sum needs every running job in hand.
-            return total, None, None
+            return identity, total, None, None
         summed = _operation_progress(operations)
         if summed is None:
-            return total, None, None
-        return total, summed[0], summed[1]
+            return identity, total, None, None
+        return identity, total, summed[0], summed[1]
+
+    def get_bank(bank_id: str) -> tuple[int, int, int | None, int | None] | None:
+        """One consistent ``(pending, running, done, total)`` reading of a bank.
+
+        The API filters on ONE status per request, so "wartet" and "läuft" come
+        from two reads. A job that starts between them used to show up in both
+        (counted twice) or in neither (missing). The pending read is therefore
+        bracketed by two reads of the running jobs: when both name the same jobs,
+        the pending count was read while that set of running jobs stood, so the
+        pair is one state of the queue. Otherwise the bracket is read again.
+        (A job falling back from "läuft" to "wartet" -- a retry or a released
+        claim -- changes the running set as well and is caught the same way.
+        Only falling back AND restarting inside one bracket of a few
+        milliseconds would slip through.)
+        """
+        for _ in range(SNAPSHOT_ATTEMPTS):
+            before = get_processing(bank_id)
+            pending = get_pending(bank_id) if before is not None else None
+            after = get_processing(bank_id) if pending is not None else None
+            if before is None or pending is None or after is None:
+                return None
+            if before[0] == after[0]:
+                return pending, after[1], after[2], after[3]
+        # The queue kept moving through every attempt: no count is better than a wrong one.
+        return None
 
     counts = {"processing": 0, "pending": 0, "done": None, "total": None}
     processing_count = pending_count = 0
     done_sum = total_sum = None
     progress_known = True
     with ThreadPoolExecutor(max_workers=8) as executor:
-        jobs = {bank_id: (executor.submit(get_pending, bank_id), executor.submit(get_processing, bank_id))
-                for bank_id in ids}
-        for bank_id, (pending_job, processing_job) in jobs.items():
-            pending, processing = pending_job.result(), processing_job.result()
-            if pending is None or processing is None:
+        jobs = {bank_id: executor.submit(get_bank, bank_id) for bank_id in ids}
+        for bank_id, job in jobs.items():
+            reading = job.result()
+            if reading is None:
                 return None
+            pending, count, done, op_total = reading
             pending_count += pending
-            count, done, op_total = processing
             processing_count += count
             if count > 0:
                 if done is None or op_total is None:

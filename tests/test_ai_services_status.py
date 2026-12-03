@@ -210,4 +210,6 @@ def test_hindsight_counts_poll_every_configured_route():
             thread.join()
 
     assert actual == {"processing": 1, "pending": 2, "done": 4, "total": 12}
-    assert sorted(requested) == sorted(routes)
+    # The running jobs are read twice per bank to bracket the pending read.
+    assert set(requested) == set(routes)
+    assert len(requested) == 1 + 2 * 3
