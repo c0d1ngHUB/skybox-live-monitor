@@ -2,11 +2,51 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 from qml_support import qml_runner
 
 QML = Path(__file__).resolve().parents[1] / 'contents/ui/main.qml'
+
+
+def section_heading_colors(source):
+    return '\n'.join(re.findall(r'^    readonly property color sectionHeading\w+: [^\n]+', source, re.M))
+
+
+def test_main_section_headings_share_the_raised_neon_style(tmp_path):
+    runner = qml_runner(tmp_path)
+    assert runner is not None
+    source = QML.read_text()
+    headings = re.findall(r'^ +Text \{[^\n]*text: "(?:KI-DIENSTE|GPU-AUSLASTUNG|NETZWERK)"[^\n]+', source, re.M)
+    assert len(headings) == 3
+    headings = '\n'.join(heading.replace('Text {', f'Text {{ objectName: "heading{i}";', 1)
+                         for i, heading in enumerate(headings))
+    test = tmp_path / 'tst_neon_headings.qml'
+    test.write_text('''import QtQuick
+import QtTest
+Item {
+    id: root; width: 900; height: 60
+    property color ink: "#E8F7FF"
+''' + section_heading_colors(source) + '\n' + headings + '''
+    TestCase {
+        name: "NeonHeadings"; when: windowShown
+        function test_heading_style() {
+            for (var i = 0; i < 3; i++) {
+                var heading = findChild(root, "heading"+i)
+                compare(heading.color, Qt.color("#FF8A24"))
+                compare(heading.style, Text.Raised)
+                verify(heading.styleColor.r < heading.color.r)
+                compare(heading.font.pixelSize, 30)
+            }
+        }
+    }
+}
+''')
+    result = subprocess.run([runner, '-input', str(test)],
+                            env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'},
+                            capture_output=True, text=True, errors='replace', timeout=25)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_charts_keep_only_endpoint_time_labels():
@@ -111,7 +151,8 @@ Item {
     function networkAxisFactor(direction) { return 1 }
     function fmtNetworkAxisValue(value) { return value.toString() }
     function historyFilling() { return false }
-''' + section.replace('Item {', 'Item { id: network; anchors.fill: parent;', 1)
+''' + section_heading_colors(source) + '\n'
+    + section.replace('Item {', 'Item { id: network; anchors.fill: parent;', 1)
               .replace('id: networkTitle;', 'id: networkTitle; objectName: "networkTitle";')
               .replace('text: "DOWNLOAD · ', 'objectName: "downloadCaption"; text: "DOWNLOAD · ')
               .replace('text: "UPLOAD · ', 'objectName: "uploadCaption"; text: "UPLOAD · ')
