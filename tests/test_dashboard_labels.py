@@ -134,11 +134,12 @@ def test_network_chart_captions_are_large_and_clear_of_the_plots(tmp_path):
     section = source.split('// --- NETWORK section with split sub-charts ---', 1)[1]
     section = section[:section.index('\n            }') + len('\n            }')]
     section = section.replace('SectionHeading {', 'MonitorUi.SectionHeading {')
+    rates = source[source.index('    function networkPeak('):source.index('    function fmtGiB(')]
     test = tmp_path / 'tst_network_captions.qml'
     test.write_text('''import QtQuick
 import QtQuick.Layouts
 import QtTest
-''' + UI_IMPORT + '''
+''' + UI_IMPORT + 'import ' + json.dumps((QML.parent.parent / 'code/monitor_logic.js').as_uri()) + ' as MonitorLogic\n' + '''
 Item {
     id: root; width: 984; height: 288
     property color ink: "white"
@@ -152,16 +153,18 @@ Item {
     property real uploadScaleBytesPerSecond: 1000000
     property real downloadGridStepMbit: 4
     property real uploadGridStepMbit: 4
-    property string axisUnit: "MBIT/S"
-    function networkLiveLabel(direction) { return "0.00 MBIT/S" }
-    function networkAxisUnit(direction) { return axisUnit }
-    function networkAxisFactor(direction) { return 1 }
-    function fmtNetworkAxisValue(value) { return value.toString() }
+    property real down: 150000
+    property real up: 12500
+    property bool networkAvailable: true
+    property real telemetryNowMs: 1000
+    property real lastNetworkTelemetryMs: 1000
     function historyFilling() { return false }
-''' + section.replace('Item {', 'Item { id: network; anchors.fill: parent;', 1)
+''' + rates + section.replace('Item {', 'Item { id: network; anchors.fill: parent;', 1)
               .replace('id: networkTitle;', 'id: networkTitle; objectName: "networkTitle";')
               .replace('text: "DOWNLOAD · ', 'objectName: "downloadCaption"; text: "DOWNLOAD · ')
               .replace('text: "UPLOAD · ', 'objectName: "uploadCaption"; text: "UPLOAD · ')
+              .replace('id: downRate;', 'id: downRate; objectName: "downRate";')
+              .replace('id: upRate;', 'id: upRate; objectName: "upRate";')
               .replace('id: downGraph', 'id: downGraph; objectName: "downGraph"')
               .replace('id: upGraph', 'id: upGraph; objectName: "upGraph"') + '''
     TestCase {
@@ -174,14 +177,34 @@ Item {
             verify(down.font.pixelSize >= title.font.pixelSize - 5)
             verify(down.font.pixelSize < title.font.pixelSize)
             root.width = 820; root.height = 230
-            for (var unit of ["MBIT/S", "KBIT/S"]) {
-                root.axisUnit = unit
-                for (var pair of [[down, "downGraph"], [up, "upGraph"]]) {
-                    var caption = pair[0], plot = findChild(network, pair[1])
-                    verify(caption.width <= caption.parent.width, caption.text)
-                    verify(caption.y + caption.height < plot.y, caption.text + " overlaps plot")
-                    verify(plot.height > 0)
-                }
+            for (var pair of [[down, "downGraph"], [up, "upGraph"]]) {
+                var caption = pair[0], plot = findChild(network, pair[1])
+                verify(caption.implicitWidth <= caption.width, caption.text)
+                verify(caption.y + caption.height < plot.y, caption.text + " overlaps plot")
+                verify(plot.height > 0)
+            }
+        }
+        function test_live_value_in_each_caption_row() {
+            root.width = 820; root.height = 230
+            var downRate = findChild(network, "downRate")
+            var upRate = findChild(network, "upRate")
+            verify(downRate && upRate, "Each chart needs its own live value above the plot")
+            compare(downRate.text, "1.2 MBIT/S")
+            compare(upRate.text, "100 KBIT/S")
+            root.down = 0
+            compare(downRate.text, "0 KBIT/S")
+            compare(upRate.text, "100 KBIT/S")
+            root.telemetryNowMs = 7000
+            compare(downRate.text, "KEINE DATEN")
+            compare(upRate.text, "KEINE DATEN")
+            for (var row of [[downRate, "downloadCaption", "downGraph"],
+                             [upRate, "uploadCaption", "upGraph"]]) {
+                var rate = row[0], caption = findChild(network, row[1]), plot = findChild(network, row[2])
+                compare(rate.parent, plot.parent)
+                fuzzyCompare(rate.y + rate.baselineOffset, caption.y + caption.baselineOffset, 0.1)
+                verify(caption.x + caption.implicitWidth < rate.x, "Caption and value must fit in one row")
+                verify(rate.x + rate.width <= plot.x + plot.width)
+                verify(rate.y + rate.height < plot.y, "Live value overlaps the plot")
             }
         }
     }

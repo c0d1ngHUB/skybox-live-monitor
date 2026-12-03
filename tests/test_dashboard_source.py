@@ -315,7 +315,6 @@ def test_compute_chart_has_dedicated_graph_and_timeline_space():
 
 def test_network_uses_dynamic_scale_ceilings_without_metadata_labels():
     text = source()
-    assert 'id: networkLiveValues' in text
     assert 'id: networkMetadata' not in text
     assert 'MonitorLogic.adaptiveNetworkScale(root.downHistory, "download")' in text
     assert 'MonitorLogic.adaptiveNetworkScale(root.upHistory, "upload")' in text
@@ -344,19 +343,16 @@ def test_network_axes_follow_adaptive_kbit_and_mbit_steps():
     assert text.count('ctx.fillText(root.fmtNetworkAxisValue(') >= 2
 
 
-def test_network_live_values_scale_to_kbit_and_are_labeled_with_direction():
+def test_network_live_values_follow_the_axis_unit_decision():
     """1250 B/s must render as 10 KBIT/S (×1000), not 0.01 KBIT/S.
 
-    The unit decision lives in MonitorLogic.networkRateLabel so the summary line
+    The unit decision lives in MonitorLogic.networkRateLabel so the live value
     and the axis can no longer disagree; test_monitor_behavior pins the numbers.
     """
     text = source()
     assert 'function networkLiveLabel(direction)' in text
     assert 'MonitorLogic.networkRateLabel(root.networkLive(direction), root.networkUseMbit(direction))' in text
     assert 'fmtNetworkLive' not in text
-    # Live values are unambiguously labeled with ↓ (download) / ↑ (upload).
-    assert 'text: "↓ " + root.networkLiveLabel("down")' in text
-    assert 'text: "↑ " + root.networkLiveLabel("upload")' in text
 
 
 def test_footer_uses_explicit_disk_and_uptime_labels():
