@@ -2,9 +2,9 @@ import QtQuick
 
 Text {
     id: heading
-    color: "#FF8A24"
+    color: "#F5FF25"
     style: Text.Raised
-    styleColor: "#9E450F"
+    styleColor: "#777000"
     font.bold: true
     font.pixelSize: 30
     font.letterSpacing: 2
@@ -18,7 +18,7 @@ Text {
         z: -1
         text: heading.text
         font: heading.font
-        color: "#AA673017"
+        color: "#AA4C4600"
         Accessible.ignored: true
     }
 }

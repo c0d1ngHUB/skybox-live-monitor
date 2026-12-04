@@ -33,14 +33,15 @@ Item {
         function test_heading_style() {
             for (var i = 0; i < 3; i++) {
                 var heading = findChild(root, "heading"+i)
-                compare(heading.color, Qt.color("#FF8A24"))
+                compare(heading.color, Qt.color("#F5FF25"))
                 compare(heading.style, Text.Raised)
-                verify(heading.styleColor.r < heading.color.r)
+                compare(heading.styleColor, Qt.color("#777000"))
                 compare(heading.font.pixelSize, 30)
                 verify(heading.font.underline, heading.text + " is not underlined")
                 var shadow = findChild(heading, "headingShadow")
                 verify(shadow !== null, heading.text + " has no drop shadow")
                 compare(shadow.text, heading.text)
+                compare(shadow.color, Qt.color("#AA4C4600"))
                 verify(shadow.x > 0 && shadow.y > 0 && shadow.z < 0)
                 verify(shadow.Accessible.ignored)
             }
