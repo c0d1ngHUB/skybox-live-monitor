@@ -13,7 +13,7 @@ QML = Path(__file__).resolve().parents[1] / 'contents/ui/main.qml'
 UI_IMPORT = 'import ' + json.dumps(QML.parent.as_uri()) + ' as MonitorUi\n'
 
 
-def test_main_section_headings_share_the_raised_neon_style(tmp_path):
+def test_main_section_headings_share_the_raised_ice_blue_style(tmp_path):
     runner = qml_runner(tmp_path)
     assert runner is not None
     source = QML.read_text()
@@ -21,7 +21,7 @@ def test_main_section_headings_share_the_raised_neon_style(tmp_path):
     assert len(headings) == 3
     headings = '\n'.join(heading.replace('SectionHeading {', f'MonitorUi.SectionHeading {{ objectName: "heading{i}";', 1)
                          for i, heading in enumerate(headings))
-    test = tmp_path / 'tst_neon_headings.qml'
+    test = tmp_path / 'tst_section_headings.qml'
     test.write_text('''import QtQuick
 import QtTest
 ''' + UI_IMPORT + '''
@@ -29,18 +29,19 @@ Item {
     id: root; width: 900; height: 60
 ''' + headings + '''
     TestCase {
-        name: "NeonHeadings"; when: windowShown
+        name: "SectionHeadings"; when: windowShown
         function test_heading_style() {
             for (var i = 0; i < 3; i++) {
                 var heading = findChild(root, "heading"+i)
-                compare(heading.color, Qt.color("#FF8A24"))
+                compare(heading.color, Qt.color("#B7D6E6"))
                 compare(heading.style, Text.Raised)
-                verify(heading.styleColor.r < heading.color.r)
+                compare(heading.styleColor, Qt.color("#4D697D"))
                 compare(heading.font.pixelSize, 30)
                 verify(heading.font.underline, heading.text + " is not underlined")
                 var shadow = findChild(heading, "headingShadow")
                 verify(shadow !== null, heading.text + " has no drop shadow")
                 compare(shadow.text, heading.text)
+                compare(shadow.color, Qt.color("#AA172838"))
                 verify(shadow.x > 0 && shadow.y > 0 && shadow.z < 0)
                 verify(shadow.Accessible.ignored)
             }
