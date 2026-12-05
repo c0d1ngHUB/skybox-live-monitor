@@ -85,6 +85,8 @@ PlasmoidItem {
     property real obsReferencedPct: -1
     property real obsAvgProofs: -1
     property bool obsHealthUnavailable: true
+    // The helper's error word behind obsHealthUnavailable ("unreachable", "unconfigured", "no_bank").
+    property string obsHealthReason: "unreachable"
 
     // df(1) view, read by contents/code/disk_usage.py. The Plasma sensors cannot
     // express it: disk/all/used counts the filesystem reserve as used and
@@ -411,7 +413,7 @@ PlasmoidItem {
     }
 
     function obsCondenseDetail() {
-        if (root.obsHealthUnavailable) return "API NICHT ERREICHBAR"
+        if (root.obsHealthUnavailable) return root.obsUnavailableText()
         var avg = (root.obsAvgProofs < 0 || !isFinite(root.obsAvgProofs)) ? "--" : root.obsAvgProofs.toFixed(2)
         var referenced = (root.obsRawFacts >= 0 && root.obsOrphans >= 0) ? root.obsRawFacts - root.obsOrphans : -1
         return [
@@ -424,10 +426,22 @@ PlasmoidItem {
         ].join("\n")
     }
 
+    // Why the row has no figures, from the helper's error word. The helper reads
+    // the bank from Hindsight's database in one snapshot, so each word names a
+    // different thing to look at.
+    function obsUnavailableText() {
+        if (root.obsHealthReason === "unconfigured")
+            return "KEIN ZUGANG ZUR HINDSIGHT-DATENBANK -- PG0-INSTANZ ODER PSQL FEHLT"
+        if (root.obsHealthReason === "no_bank")
+            return "BANK NICHT VORHANDEN"
+        return "HINDSIGHT-DATENBANK NICHT ERREICHBAR"
+    }
+
     // One reset path for both failure modes (unreachable API, malformed payload):
     // every metric goes back to "unknown" so no stale number survives a failed poll.
     function resetObsHealth() {
         root.obsHealthUnavailable = true
+        root.obsHealthReason = "unreachable"
         root.obsCount = 0
         root.obsMergePct = -1
         root.obsMerged = -1
@@ -1642,10 +1656,11 @@ PlasmoidItem {
             try { payload = JSON.parse(buffer.trim()) } catch (error) { payload = null }
             buffer = ""
             disconnectSource(source)
-            // Explicit drift signal: an unreachable API or malformed payload
+            // Explicit drift signal: an unreadable bank or malformed payload
             // resets the card instead of leaving stale numbers on screen.
             if (!payload || payload.error) {
                 root.resetObsHealth()
+                root.obsHealthReason = payload && typeof payload.error === "string" ? payload.error : "unreachable"
                 return
             }
             var tagless = Number(payload.tagless_pct)

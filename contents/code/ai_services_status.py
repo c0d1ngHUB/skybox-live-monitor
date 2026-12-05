@@ -2,25 +2,30 @@
 """Emit local AI service status as a single JSON line.
 
 This helper only probes localhost and local machine state. It never sends
-secrets, credentials, or remote traffic.
+secrets, credentials, or remote traffic. The consolidation queue is read from
+Hindsight's local Postgres in one read-only statement (``hindsight_db``); the
+connection details stay inside this process and its psql child.
 """
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 from http.client import HTTPException
+from pathlib import Path
 import subprocess
 import sys
 from dataclasses import dataclass
-from time import monotonic
 from typing import Any
-from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hindsight_db  # noqa: E402  (sibling helper module)
 
 
 TIMEOUT = 2.5
 HINDSIGHT_URL = "http://127.0.0.1:9177"
+# Server-side cap for the queue count (one indexed GROUP over a few rows).
+QUEUE_TIMEOUT = 2.5
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -86,81 +91,42 @@ def _operation_progress(operations: list) -> tuple[int, int] | None:
     return done, total
 
 
-def hindsight_consolidation_counts(base_url: str = HINDSIGHT_URL) -> dict[str, int | None] | None:
-    """Count jobs, not facts, over every bank visible to the local API.
+# One statement over every bank: Postgres answers it from one MVCC snapshot, so
+# each job is counted in exactly the state it had at that moment -- never twice
+# while it moves from "wartet" to "läuft", never not at all, and no two banks
+# are read at different moments (see ``hindsight_db``).
+QUEUE_SQL = """
+SELECT json_build_object(
+  'pending', COUNT(*) FILTER (WHERE status = 'pending'),
+  'processing', COUNT(*) FILTER (WHERE status = 'processing'),
+  'progress', COALESCE(
+    json_agg(result_metadata -> 'progress') FILTER (WHERE status = 'processing'), '[]'::json))
+FROM :"schema".async_operations
+WHERE operation_type = 'consolidation' AND status IN ('pending', 'processing')
+"""
+
+
+def hindsight_consolidation_counts(conn=None) -> dict[str, int | None] | None:
+    """Count jobs, not facts, over every bank, from one committed state of the queue.
 
     ``done``/``total`` aggregate the worker progress of the running jobs so the
     dashboard can draw one real progress bar; they stay ``None`` while nothing
-    runs or when any running job did not report progress.
+    runs or when any running job did not report progress. ``None`` overall
+    means the queue could not be read -- KEINE DATEN, never a guessed zero.
     """
-    url = f"{base_url}/v1/default/banks"
-    # Bound the poll; do not report a partial bank inventory as a global count.
-    catalog = fetch_json(f"{url}?limit=100")
-    if not isinstance(catalog, dict):
+    value, reason = hindsight_db.query_json(QUEUE_SQL, {}, QUEUE_TIMEOUT, conn)
+    if reason is not None or not isinstance(value, dict):
         return None
-    banks, total = catalog.get("banks"), catalog.get("total")
-    if not isinstance(banks, list) or type(total) is not int or total != len(banks) or total > 100:
+    pending, processing, progress = value.get("pending"), value.get("processing"), value.get("progress")
+    if (
+        type(pending) is not int or pending < 0
+        or type(processing) is not int or processing < 0
+        or not isinstance(progress, list) or len(progress) != processing
+    ):
         return None
-    ids: set[str] = set()
-    for bank in banks:
-        bank_id = bank.get("bank_id") if isinstance(bank, dict) else None
-        if not isinstance(bank_id, str) or not bank_id or bank_id in ids:
-            return None
-        ids.add(bank_id)
-
-    # Don't start new requests after a slow API has consumed the poll budget.
-    deadline = monotonic() + 5
-
-    def get_pending(bank_id: str) -> int | None:
-        if monotonic() >= deadline:
-            return None
-        payload = fetch_json(f"{url}/{quote(bank_id, safe='')}/operations?type=consolidation&status=pending&limit=1")
-        total = payload.get("total") if isinstance(payload, dict) else None
-        return total if type(total) is int and total >= 0 else None
-
-    def get_processing(bank_id: str) -> tuple[int, int | None, int | None] | None:
-        if monotonic() >= deadline:
-            return None
-        # Running jobs are few; fetch their rows to read the live progress fields.
-        payload = fetch_json(f"{url}/{quote(bank_id, safe='')}/operations?type=consolidation&status=processing&limit=100")
-        if not isinstance(payload, dict):
-            return None
-        total = payload.get("total")
-        if type(total) is not int or total < 0:
-            return None
-        operations = payload.get("operations")
-        if total == 0 or not isinstance(operations, list) or len(operations) != total:
-            # The count stands; the progress sum needs every running job in hand.
-            return total, None, None
-        summed = _operation_progress(operations)
-        if summed is None:
-            return total, None, None
-        return total, summed[0], summed[1]
-
-    counts = {"processing": 0, "pending": 0, "done": None, "total": None}
-    processing_count = pending_count = 0
-    done_sum = total_sum = None
-    progress_known = True
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        jobs = {bank_id: (executor.submit(get_pending, bank_id), executor.submit(get_processing, bank_id))
-                for bank_id in ids}
-        for bank_id, (pending_job, processing_job) in jobs.items():
-            pending, processing = pending_job.result(), processing_job.result()
-            if pending is None or processing is None:
-                return None
-            pending_count += pending
-            count, done, op_total = processing
-            processing_count += count
-            if count > 0:
-                if done is None or op_total is None:
-                    progress_known = False
-                else:
-                    done_sum = (done_sum or 0) + done
-                    total_sum = (total_sum or 0) + op_total
-    if progress_known:
-        counts["done"], counts["total"] = done_sum, total_sum
-    counts["processing"], counts["pending"] = processing_count, pending_count
-    return counts
+    summed = _operation_progress([{"progress": item} for item in progress]) if processing else None
+    done, total = summed if summed is not None else (None, None)
+    return {"processing": processing, "pending": pending, "done": done, "total": total}
 
 
 def main() -> int:

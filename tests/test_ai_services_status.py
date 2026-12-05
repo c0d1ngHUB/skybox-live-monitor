@@ -116,98 +116,62 @@ def test_fetch_json_does_not_follow_redirects():
     assert requested == ["/health"]
 
 
-def test_incomplete_bank_inventory_is_not_reported_as_idle(monkeypatch):
-    monkeypatch.setattr(ai, 'fetch_json', lambda _: {"total": 101, "banks": []})
+def _queue(monkeypatch, value=None, reason=None):
+    """Replace the database read with a fixed answer; returns what was sent."""
+    sent = []
+
+    def query(statement, variables, timeout, conn=None):
+        sent.append((statement, dict(variables)))
+        return value, reason
+    monkeypatch.setattr(ai.hindsight_db, "query_json", query)
+    return sent
+
+
+def _answer(pending: int, progress: list) -> dict:
+    return {"pending": pending, "processing": len(progress), "progress": progress}
+
+
+@pytest.mark.parametrize("answer,expected", [
+    # Idle: no running job means no progress either.
+    (_answer(0, []), {"processing": 0, "pending": 0, "done": None, "total": None}),
+    # Running jobs report live worker progress; the sums become the bar.
+    (_answer(4, [{"processed": 8, "total": 24}, {"processed": 0, "total": 9}]),
+     {"processing": 2, "pending": 4, "done": 8, "total": 33}),
+    # One running job without progress keeps the counts but drops the bar.
+    (_answer(2, [None]), {"processing": 1, "pending": 2, "done": None, "total": None}),
+    # So does a progress report the bar cannot use.
+    (_answer(0, [{"processed": 1, "total": 2}, {"processed": -1, "total": 2}]),
+     {"processing": 2, "pending": 0, "done": None, "total": None}),
+])
+def test_hindsight_counts_jobs_and_running_progress(monkeypatch, answer, expected):
+    _queue(monkeypatch, answer)
+    assert ai.hindsight_consolidation_counts() == expected
+
+
+@pytest.mark.parametrize("answer,reason", [
+    # A failed or impossible read is not an idle queue.
+    (None, "unreachable"),
+    (None, "unconfigured"),
+    ([], None),
+    ({"pending": 1}, None),
+    ({"pending": -1, "processing": 0, "progress": []}, None),
+    ({"pending": True, "processing": 0, "progress": []}, None),
+    # One progress entry per running job, or the answer is not one state.
+    ({"pending": 0, "processing": 2, "progress": [None]}, None),
+])
+def test_an_unreadable_queue_is_keine_daten_not_zero(monkeypatch, answer, reason):
+    _queue(monkeypatch, answer, reason)
     assert ai.hindsight_consolidation_counts() is None
 
 
-def _serve_routes(routes: dict[str, dict | None]):
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            payload = routes.get(self.path)
-            self.send_response(200 if payload is not None else 503)
-            self.end_headers()
-            if payload is not None:
-                self.wfile.write(ai.json.dumps(payload).encode())
-
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    return server
-
-
-def _counts_routes(hermes_processing: dict | None, hermes_pending: dict | None = {"total": 0},
-                   bot_processing: dict | None = {"total": 0, "operations": []},
-                   bot_pending: dict | None = {"total": 0}) -> dict[str, dict | None]:
-    routes: dict[str, dict | None] = {
-        "/v1/default/banks?limit=100": {"total": 2, "banks": [
-            {"bank_id": "hermes"}, {"bank_id": "bot:hotel"},
-        ]},
-        "/v1/default/banks/hermes/operations?type=consolidation&status=processing&limit=100": hermes_processing,
-        "/v1/default/banks/hermes/operations?type=consolidation&status=pending&limit=1": hermes_pending,
-        "/v1/default/banks/bot%3Ahotel/operations?type=consolidation&status=processing&limit=100": bot_processing,
-        "/v1/default/banks/bot%3Ahotel/operations?type=consolidation&status=pending&limit=1": bot_pending,
-    }
-    return routes
-
-
-@pytest.mark.parametrize("routes,expected", [
-    # Idle: no running job means no progress either.
-    (_counts_routes({"total": 0, "operations": []}),
-     {"processing": 0, "pending": 0, "done": None, "total": None}),
-    # Running jobs report live worker progress; the sums become the bar.
-    (_counts_routes({"total": 2, "operations": [
-        {"progress": {"processed": 8, "total": 24}},
-        {"progress": {"processed": 0, "total": 9}},
-    ]}, hermes_pending={"total": 3}, bot_pending={"total": 1}),
-     {"processing": 2, "pending": 4, "done": 8, "total": 33}),
-    # One running job without progress keeps the counts but drops the bar.
-    (_counts_routes({"total": 1, "operations": [{"progress": None}]}, hermes_pending={"total": 2}),
-     {"processing": 1, "pending": 2, "done": None, "total": None}),
-    # A truncated operations page keeps the counts but drops the bar.
-    (_counts_routes({"total": 2, "operations": [{"progress": {"processed": 1, "total": 2}}]}),
-     {"processing": 2, "pending": 0, "done": None, "total": None}),
-    # A failed bank poll is not an idle bank.
-    (_counts_routes({"total": 1, "operations": [{"progress": {"processed": 1, "total": 2}}]},
-                   hermes_pending=None),
-     None),
-])
-def test_hindsight_counts_filtered_jobs_and_running_progress(routes, expected):
-    server = _serve_routes(routes)
-    try:
-        actual = ai.hindsight_consolidation_counts(f"http://127.0.0.1:{server.server_port}")
-    finally:
-        server.shutdown()
-    assert actual == expected
-
-
-def test_hindsight_counts_poll_every_configured_route():
-    routes = _counts_routes({"total": 1, "operations": [{"progress": {"processed": 4, "total": 12}}]},
-                            hermes_pending={"total": 2})
-    requested = []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            requested.append(self.path)
-            payload = routes.get(self.path)
-            self.send_response(200 if payload is not None else 503)
-            self.end_headers()
-            self.wfile.write(ai.json.dumps(payload).encode())
-
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            actual = ai.hindsight_consolidation_counts(f"http://127.0.0.1:{server.server_port}")
-        finally:
-            server.shutdown()
-            thread.join()
-
-    assert actual == {"processing": 1, "pending": 2, "done": 4, "total": 12}
-    assert sorted(requested) == sorted(routes)
+def test_the_queue_is_counted_in_one_statement_over_every_bank(monkeypatch):
+    sent = _queue(monkeypatch, _answer(0, []))
+    ai.hindsight_consolidation_counts()
+    assert len(sent) == 1
+    statement, variables = sent[0]
+    assert variables == {}
+    # No bank filter: all banks are counted in the same statement, so no two
+    # banks are read at different moments.
+    assert "bank_id" not in statement
+    assert "operation_type = 'consolidation'" in statement
+    assert "status IN ('pending', 'processing')" in statement

@@ -15,6 +15,8 @@ jobs:
     container: debian:trixie
     env:
       SKYBOX_REQUIRE_QML: "1"
+      # The Hindsight snapshot tests run against a real PostgreSQL; never skip them here.
+      SKYBOX_REQUIRE_PG: "1"
       QT_QPA_PLATFORM: offscreen
     steps:
       - name: Install test and Qt 6 Plasma dependencies
@@ -26,7 +28,8 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-window \
             qml6-module-qtquick-layouts qml6-module-qtqml-workerscript \
             plasma-desktoptheme plasma-workspace qml6-module-org-kde-plasma-plasma5support \
-            qml6-module-org-kde-ksysguard
+            qml6-module-org-kde-ksysguard \
+            postgresql-17
           useradd --create-home skybox-test
       - uses: actions/checkout@v4
       - name: Validate metadata

@@ -14,14 +14,15 @@ card must report now is the merging health of the CURRENT bank:
 
 The things worth pinning down are: each metric counts the right population, a
 metric that cannot be measured is null (never 0.0, which would read as healthy on
-the card), and an unreachable API blanks the card instead of leaving stale
-numbers on screen.
+the card), and an unreadable bank blanks the card instead of leaving stale
+numbers on screen. How the rows are read -- one snapshot of the database -- is
+pinned down against a real Postgres in ``test_hindsight_db.py``.
 """
 from __future__ import annotations
 
 import importlib.util
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
@@ -207,24 +208,13 @@ def test_thresholds_travel_with_the_payload_and_the_frozen_reference_is_gone():
     assert "reference_at" not in payload
 
 
+def _scoped(*scopes: tuple[list[str], int]) -> list[dict]:
+    """Observations spread over the given ``(tags, count)`` scopes."""
+    return [_obs(1, tags=list(tags)) for tags, count in scopes for _ in range(count)]
+
+
 def test_scope_stats_count_the_untagged_scope_separately():
-    pages = {
-        0: {
-            "total": 3,
-            "scopes": [
-                {"tags": [], "count": 44},
-                {"tags": ["scope:private", "session:a"], "count": 12},
-                {"tags": ["scope:private"], "count": 7},
-            ],
-        }
-    }
-    original = health.fetch_json
-    health.fetch_json = lambda url: pages[int(url.rsplit("offset=", 1)[1])]
-    try:
-        stats = health.collect_scope_stats("http://api", "hermes")
-    finally:
-        health.fetch_json = original
-    assert stats is not None
+    stats = health.scope_stats(_scoped(([], 44), (["scope:private", "session:a"], 12), (["scope:private"], 7)))
     assert stats["scope_total"] == 3
     assert stats["untagged_scopes"] == 1
     assert stats["untagged_observations"] == 44
@@ -233,51 +223,44 @@ def test_scope_stats_count_the_untagged_scope_separately():
     assert stats["largest_scope_share_pct"] == 69.8
 
 
-def test_scope_stats_never_invent_a_total_without_rows_or_a_total_field():
-    original = health.fetch_json
-    # An empty page with no `total` field: nothing to count, so the total must be
-    # None (the card prints "?") instead of a confident zero.
-    health.fetch_json = lambda url: {"scopes": []}
-    try:
-        stats = health.collect_scope_stats("http://api", "hermes")
-    finally:
-        health.fetch_json = original
-    assert stats is not None
-    assert stats["scope_total"] is None
+def test_scope_is_the_sorted_tag_list_like_the_api_histogram():
+    # Hindsight's observations/scopes groups by the SORTED tag list, so the same
+    # tags in another order are one scope, not two.
+    stats = health.scope_stats([_obs(1, tags=["b", "a"]), _obs(1, tags=["a", "b"]), _obs(1)])
+    assert stats["scope_total"] == 2
+    assert stats["largest_scope_observations"] == 2
+    assert stats["tagged_scopes"] == 1
+
+
+def test_scope_stats_of_a_bank_without_observations_are_zero_counts_and_null_shares():
+    stats = health.scope_stats([])
+    assert stats["scope_total"] == 0
+    assert stats["untagged_scopes"] == 0
     assert stats["untagged_observations"] == 0
     assert stats["largest_scope_observations"] == 0
+    # No population: a share would be invented.
+    assert stats["untagged_share_pct"] is None
     assert stats["largest_scope_share_pct"] is None
 
-    # A real zero reported by the endpoint stays a zero.
-    health.fetch_json = lambda url: {"total": 0, "scopes": []}
-    try:
-        stats = health.collect_scope_stats("http://api", "hermes")
-    finally:
-        health.fetch_json = original
-    assert stats is not None
-    assert stats["scope_total"] == 0
+
+def test_scope_stats_report_the_tag_drift_behind_the_scope_count():
+    # A scope is the tag set of the source fact, and consolidation only merges
+    # inside one scope. A scope that merely adds a tag to an existing tag set is
+    # therefore tag drift: it splits a pool that already existed. The untagged
+    # scope ("" tags) is excluded from the comparison -- every tagged scope is a
+    # superset of it, which would report drift for a perfectly normal bank.
+    stats = health.scope_stats(_scoped(([], 40), (["mm:a"], 10), (["mm:a", "mm:b"], 6), (["mm:c"], 3)))
+    assert stats["scope_total"] == 4
+    assert stats["drift_scopes"] == 1          # only {mm:a, mm:b} wraps an existing scope
+    assert stats["untagged_share_pct"] == 67.8  # 40 of 59 observations sit in the catch-all scope
 
 
-def test_scope_stats_fall_back_to_the_row_count_for_the_total():
-    original = health.fetch_json
-    health.fetch_json = lambda url: {"scopes": [{"tags": [], "count": 5}]}
-    try:
-        stats = health.collect_scope_stats("http://api", "hermes")
-    finally:
-        health.fetch_json = original
-    assert stats is not None
-    assert stats["scope_total"] == 1
-    assert stats["untagged_observations"] == 5
-
-
-def test_scope_stats_return_none_when_the_endpoint_is_unreachable():
-    original = health.fetch_json
-    health.fetch_json = lambda url: None
-    try:
-        # None, not a zero-filled dict: an unreachable API must blank the card.
-        assert health.collect_scope_stats("http://api", "hermes") is None
-    finally:
-        health.fetch_json = original
+def test_scope_share_is_zero_without_an_untagged_scope():
+    # A bank with tagged scopes only: 0.0 is a real reading, not "unknown".
+    stats = health.scope_stats(_scoped((["mm:a"], 4)))
+    assert stats["untagged_share_pct"] == 0.0
+    assert stats["untagged_scopes"] == 0
+    assert stats["drift_scopes"] == 0
 
 
 def test_timestamps_with_and_without_timezone_are_both_parsed():
@@ -289,82 +272,75 @@ def test_timestamps_with_and_without_timezone_are_both_parsed():
     assert health.parse_timestamp("not a date") is None
 
 
-def test_collect_pages_until_a_short_page_arrives():
-    pages = {
-        0: {"items": [{"id": str(n)} for n in range(health.PAGE)]},
-        health.PAGE: {"items": [{"id": "last"}]},
-    }
-    original = health.fetch_json
-    health.fetch_json = lambda url: pages.get(int(url.rsplit("offset=", 1)[1]), {"items": []})
-    try:
-        items = health.collect("http://api", "hermes")
-    finally:
-        health.fetch_json = original
-    assert items is not None
-    assert len(items) == health.PAGE + 1
+def _patched_query(monkeypatch, value=None, reason=None):
+    """Replace the database read; returns the list of (statement, variables) sent."""
+    sent = []
+
+    def query(statement, variables, timeout, conn=None):
+        sent.append((statement, dict(variables)))
+        return value, reason
+    monkeypatch.setattr(health.hindsight_db, "query_json", query)
+    return sent
 
 
-def test_collect_returns_none_when_the_api_is_unreachable():
-    original = health.fetch_json
-    health.fetch_json = lambda url: None
-    try:
-        assert health.collect("http://api", "hermes") is None
-    finally:
-        health.fetch_json = original
+def test_collect_bank_reads_the_bank_in_one_statement(monkeypatch):
+    rows = [_fact("f1"), _obs(2, oid="o1", sources=["f1"])]
+    sent = _patched_query(monkeypatch, {"bank": True, "rows": rows})
+    assert health.collect_bank("hermes") == (rows, None)
+    # One statement for the whole bank -- no pages, no second read to stitch.
+    assert len(sent) == 1
+    statement, variables = sent[0]
+    assert variables == {"bank": "hermes"}
+    # The bank name travels as a psql variable, quoted by psql, never spliced in.
+    assert "hermes" not in statement
+    assert ":'bank'" in statement
+    assert "LIMIT" not in statement.upper() and "OFFSET" not in statement.upper()
 
 
-def test_main_emits_an_explicit_error_payload_on_an_unreachable_api(capsys):
-    original_collect = health.collect
-    health.collect = lambda api, bank: None
-    try:
-        code = health.main()
-    finally:
-        health.collect = original_collect
-    assert code == 1
-    out = capsys.readouterr().out
-    assert '"error":"unreachable"' in out
+def test_bank_rows_have_the_api_shape_summarize_reads():
+    statement = health.BANK_SQL
+    for field in ("'id'", "'fact_type'", "'text'", "'tags'", "'proof_count'", "'source_memory_ids'",
+                  "'consolidated_at'", "'consolidation_failed_at'", "'mentioned_at'", "'date'"):
+        assert field in statement
+    # The API's order, so the deterministic orphan sample picks the same rows.
+    assert "ORDER BY m.mentioned_at DESC NULLS LAST, m.created_at DESC, m.id" in statement
 
 
-def test_scope_stats_report_the_tag_drift_behind_the_scope_count():
-    # A scope is the tag set of the source fact, and consolidation only merges
-    # inside one scope. A scope that merely adds a tag to an existing tag set is
-    # therefore tag drift: it splits a pool that already existed. The untagged
-    # scope ("" tags) is excluded from the comparison -- every tagged scope is a
-    # superset of it, which would report drift for a perfectly normal bank.
-    pages = {
-        0: {
-            "total": 4,
-            "scopes": [
-                {"tags": [], "count": 40},
-                {"tags": ["mm:a"], "count": 10},
-                {"tags": ["mm:a", "mm:b"], "count": 6},
-                {"tags": ["mm:c"], "count": 3},
-            ],
-        }
-    }
-    original = health.fetch_json
-    health.fetch_json = lambda url: pages[int(url.rsplit("offset=", 1)[1])]
-    try:
-        stats = health.collect_scope_stats("http://api", "hermes")
-    finally:
-        health.fetch_json = original
-    assert stats is not None
-    assert stats["scope_total"] == 4
-    assert stats["drift_scopes"] == 1          # only {mm:a, mm:b} wraps an existing scope
-    assert stats["untagged_share_pct"] == 67.8  # 40 of 59 observations sit in the catch-all scope
+def test_a_missing_bank_is_not_an_empty_bank(monkeypatch):
+    _patched_query(monkeypatch, {"bank": False, "rows": []})
+    assert health.collect_bank("nope") == (None, "no_bank")
 
 
-def test_scope_share_is_null_without_rows_and_zero_without_an_untagged_scope():
-    original = health.fetch_json
-    # A bank with tagged scopes only: 0.0 is a real reading, not "unknown".
-    health.fetch_json = lambda url: {"total": 1, "scopes": [{"tags": ["mm:a"], "count": 4}]}
-    try:
-        stats = health.collect_scope_stats("http://api", "hermes")
-    finally:
-        health.fetch_json = original
-    assert stats is not None
-    assert stats["untagged_share_pct"] == 0.0
-    assert stats["drift_scopes"] == 0
+def test_collect_passes_the_database_reason_through(monkeypatch):
+    for reason in ("unreachable", "unconfigured"):
+        _patched_query(monkeypatch, None, reason)
+        assert health.collect_bank("hermes") == (None, reason)
+        assert health.collect("hermes") is None
+
+
+def test_a_malformed_answer_is_not_a_bank(monkeypatch):
+    for value in (None, [], {"bank": True}, {"bank": True, "rows": "x"}):
+        _patched_query(monkeypatch, value)
+        assert health.collect_bank("hermes") == (None, "unreachable")
+
+
+def test_main_emits_an_explicit_error_payload_when_the_bank_cannot_be_read(monkeypatch, capsys):
+    _patched_query(monkeypatch, None, "unreachable")
+    assert health.main([]) == 1
+    assert capsys.readouterr().out.strip() == '{"error":"unreachable"}'
+
+
+def test_main_reports_the_figures_and_the_scope_split_of_the_same_rows(monkeypatch, capsys):
+    rows = [_fact("f1"), _fact("f2"), _obs(2, tags=["mm:a"], oid="o1", sources=["f1", "f2"]), _obs(1, oid="o2")]
+    sent = _patched_query(monkeypatch, {"bank": True, "rows": rows})
+    assert health.main([]) == 0
+    payload = health.json.loads(capsys.readouterr().out)
+    assert payload["referenced_pct"] == 100.0
+    assert payload["observations"] == 2
+    # The scope split comes from the very rows the other figures do: one read.
+    assert payload["scope_total"] == 2
+    assert payload["untagged_share_pct"] == 50.0
+    assert len(sent) == 1
 
 
 def test_consolidation_throughput_is_measured_from_the_consolidated_at_stamps():
@@ -443,12 +419,12 @@ def test_main_orphan_audit_mode_prints_the_sample_without_a_health_payload(capsy
         _fact("f1", text="tokenaaa tokenbbb tokenccc tokenddd"),
         _obs(1, oid="o1", text="tokenaaa tokenbbb tokenccc tokenddd", sources=["f9"]),
     ]
-    original = health.collect
-    health.collect = lambda api, bank: items
+    original = health.collect_bank
+    health.collect_bank = lambda bank: (items, None)
     try:
         code = health.main(["--orphan-audit", "--sample", "1"])
     finally:
-        health.collect = original
+        health.collect_bank = original
     assert code == 0
     out = capsys.readouterr().out
     assert '"checked":1' in out
