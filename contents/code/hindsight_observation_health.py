@@ -45,9 +45,11 @@ in one place instead of being duplicated as magic values in QML.
 Context values stay in the tooltip only: the all-time tagless/single-proof
 percentages are diluted by every row ever written.
 
-Localhost only: it reads the local Hindsight API. No credentials, no writes, no
-remote traffic. Never invokes a model, so polling it costs no inference tokens --
-everything here is counted from rows the API already returns.
+Localhost only, read-only: the rows come straight from Hindsight's local
+Postgres in one snapshot (``hindsight_db``) -- the list API pages the bank and
+cannot give one consistent state of it. One read-only transaction, no writes,
+no remote traffic, no credentials stored or printed. Never invokes a model, so
+polling it costs no inference tokens.
 """
 
 from __future__ import annotations
@@ -57,15 +59,15 @@ import os
 import re
 import statistics
 import sys
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
-API = os.environ.get("HINDSIGHT_API_URL", "http://127.0.0.1:9177").rstrip("/")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hindsight_db  # noqa: E402  (sibling helper module)
+
 BANK = os.environ.get("HINDSIGHT_HEALTH_BANK", "hermes")
-TIMEOUT = 10.0
-PAGE = 5000
-SCOPES_PAGE = 1000
+# Server-side cap for the bank read (about 1 s for 54,000 rows).
+QUERY_TIMEOUT_SECONDS = 30.0
 
 RAW_FACT_TYPES = ("world", "experience")
 
@@ -93,16 +95,6 @@ ORPHAN_VERBATIM_CHARS = 40
 # version strings) appear all over the bank and would make unrelated rows look
 # related, so they are filtered out after the match.
 TOKEN_RE = re.compile(r"[0-9A-Za-z_.\-/]{%d,}" % ORPHAN_TOKEN_MIN_LEN)
-
-
-def fetch_json(url: str):
-    try:
-        request = urllib.request.Request(url, headers={"User-Agent": "hindsight-observation-health/1.0"})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(request, timeout=TIMEOUT) as response:
-            return json.loads(response.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, urllib.error.HTTPError, ValueError, TimeoutError, OSError):
-        return None
 
 
 def parse_timestamp(value: object) -> datetime | None:
@@ -167,23 +159,53 @@ def even_sample(entries: list, size: int) -> list:
     return picked
 
 
-def collect(api: str, bank: str) -> list[dict] | None:
-    items: list[dict] = []
-    offset = 0
-    while True:
-        page = fetch_json(f"{api}/v1/default/banks/{bank}/memories/list?limit={PAGE}&offset={offset}")
-        if not isinstance(page, dict):
-            return None
-        batch = page.get("items") or page.get("memories") or []
-        if not isinstance(batch, list):
-            return None
-        items.extend(entry for entry in batch if isinstance(entry, dict))
-        if len(batch) < PAGE:
-            break
-        offset += PAGE
-        if offset > 200000:  # runaway guard
-            break
-    return items
+# One statement, one snapshot (see ``hindsight_db``). The columns and their
+# JSON shape mirror the list API's rows, so ``summarize`` reads either; the
+# order is the API's too, so the deterministic orphan sample stays comparable.
+BANK_SQL = """
+SELECT json_build_object(
+  'bank', EXISTS (SELECT 1 FROM :"schema".banks WHERE bank_id = :'bank'),
+  'rows', COALESCE((
+    SELECT json_agg(json_build_object(
+             'id', m.id::text,
+             'fact_type', m.fact_type,
+             'text', m.text,
+             'tags', COALESCE(m.tags::text[], '{}'::text[]),
+             'proof_count', COALESCE(m.proof_count, 1),
+             'source_memory_ids', COALESCE(m.source_memory_ids::text[], '{}'::text[]),
+             'consolidated_at', m.consolidated_at,
+             'consolidation_failed_at', m.consolidation_failed_at,
+             'mentioned_at', m.mentioned_at,
+             'date', m.event_date,
+             'updated_at', m.updated_at)
+           ORDER BY m.mentioned_at DESC NULLS LAST, m.created_at DESC, m.id)
+    FROM :"schema".memory_units AS m
+    WHERE m.bank_id = :'bank'), '[]'::json))
+"""
+
+
+def collect_bank(bank: str = BANK, conn=None) -> tuple[list[dict] | None, str | None]:
+    """Every row of the bank from ONE committed state; ``(rows, None)`` or ``(None, reason)``.
+
+    Every number on the card is a share of the WHOLE bank, so the rows must be
+    the whole bank at one moment: a first page alone read as ERFASST 100 % from
+    1,000 of 53,566 rows, and pages read one after another mix states that
+    never existed. One SQL statement sees one MVCC snapshot, so neither can
+    happen. ``reason`` is ``unconfigured`` (no database access found),
+    ``unreachable`` (the query failed) or ``no_bank``.
+    """
+    value, reason = hindsight_db.query_json(BANK_SQL, {"bank": bank}, QUERY_TIMEOUT_SECONDS, conn)
+    if reason is not None:
+        return None, reason
+    if not isinstance(value, dict) or not isinstance(value.get("rows"), list):
+        return None, hindsight_db.UNREACHABLE
+    if value.get("bank") is not True:
+        return None, "no_bank"
+    return [row for row in value["rows"] if isinstance(row, dict)], None
+
+
+def collect(bank: str = BANK) -> list[dict] | None:
+    return collect_bank(bank)[0]
 
 
 def split_memories(items: list[dict]) -> tuple[list[dict], list[dict], set[str], list[dict]]:
@@ -203,44 +225,24 @@ def split_memories(items: list[dict]) -> tuple[list[dict], list[dict], set[str],
     return observations, raw_facts, referenced, orphan_entries
 
 
-def collect_scope_stats(api: str, bank: str) -> dict | None:
+def scope_stats(observations: list[dict]) -> dict:
     """Count observation-scope tag sets and how the observations distribute over them.
 
     This is the signal that says whether consolidation even has a merge pool:
     ``observation_scopes`` comes from the source fact's tags, and merging only
     happens inside one scope, so a fragmented bank cannot merge.
 
-    Returns ``None`` when the API is unreachable, and ``{"scopes": None}``
-    when the endpoint exists but reports no rows and no total -- the caller must
-    then show ``?`` rather than inventing a zero.
+    A scope is an observation's tag list, sorted -- the same grouping as the
+    API's ``observations/scopes`` histogram -- counted from the rows of the one
+    snapshot the other figures come from, so the split cannot disagree with them.
     """
-    scopes: list[dict] = []
-    offset = 0
-    while True:
-        page = fetch_json(f"{api}/v1/default/banks/{bank}/observations/scopes?limit={SCOPES_PAGE}&offset={offset}")
-        if not isinstance(page, dict):
-            return None
-        batch = page.get("scopes")
-        if not isinstance(batch, list):
-            return {"scopes": None}
-        scopes.extend(entry for entry in batch if isinstance(entry, dict))
-        if len(batch) < SCOPES_PAGE:
-            break
-        offset += SCOPES_PAGE
-        if offset > 100000:  # runaway guard
-            break
+    histogram: dict[tuple[str, ...], int] = {}
+    for entry in observations:
+        scope = tuple(sorted(str(tag) for tag in (entry.get("tags") or [])))
+        histogram[scope] = histogram.get(scope, 0) + 1
 
-    total = None
-    reported = page.get("total")
-    if isinstance(reported, int):
-        total = reported
-    elif scopes:
-        total = len(scopes)
-
-    untagged = [entry for entry in scopes if not (entry.get("tags") or [])]
-    untagged_count = sum(int(entry.get("count") or 0) for entry in untagged)
-
-    counts = [int(entry.get("count") or 0) for entry in scopes]
+    untagged_count = histogram.get((), 0)
+    counts = list(histogram.values())
     largest = max(counts) if counts else 0
     summed = sum(counts)
 
@@ -248,13 +250,12 @@ def collect_scope_stats(api: str, bank: str) -> dict | None:
     # Consolidation can only merge inside one scope, so such a scope splits a pool
     # that already existed. The untagged scope is excluded from the comparison --
     # every tagged scope is a superset of it, which would flag a normal bank.
-    tagged_sets = [frozenset(entry.get("tags") or []) for entry in scopes]
-    tagged_sets = [tags for tags in tagged_sets if tags]
+    tagged_sets = [frozenset(scope) for scope in histogram if scope]
     drift_scopes = sum(1 for tags in tagged_sets if any(other < tags for other in tagged_sets))
 
     return {
-        "scope_total": total,
-        "untagged_scopes": len(untagged),
+        "scope_total": len(histogram),
+        "untagged_scopes": 1 if () in histogram else 0,
         "untagged_observations": untagged_count,
         "untagged_share_pct": _pct(untagged_count, summed),
         "drift_scopes": drift_scopes,
@@ -452,9 +453,9 @@ def orphan_audit_report(args: list[str]) -> int:
             except ValueError:
                 sample_size = ORPHAN_CHECK_SAMPLE
 
-    items = collect(API, BANK)
+    items, reason = collect_bank(BANK)
     if items is None:
-        print(json.dumps({"error": "unreachable"}, separators=(",", ":")))
+        print(json.dumps({"error": reason}, separators=(",", ":")))
         return 1
     observations, raw_facts, _, orphan_entries = split_memories(items)
     report = audit_orphans(orphan_entries, observations, sample_size=sample_size)
@@ -470,22 +471,17 @@ def main(argv: list[str] | None = None) -> int:
     if "--orphan-audit" in args:
         return orphan_audit_report(args)
 
-    items = collect(API, BANK)
+    items, reason = collect_bank(BANK)
     if items is None:
-        # Explicit drift signal, mirroring the other helpers: an unreachable API
-        # resets the card instead of leaving stale values on screen.
-        print(json.dumps({"error": "unreachable"}, separators=(",", ":")))
+        # Explicit drift signal, mirroring the other helpers: no database access,
+        # a failed query or a missing bank resets the card instead of leaving
+        # stale -- or partial -- values on screen.
+        print(json.dumps({"error": reason}, separators=(",", ":")))
         return 1
     payload = summarize(items)
     payload["bank"] = BANK
-
-    # Scope stats are the fragmentation signal; they are optional so a broken
-    # scope endpoint degrades the card detail instead of blanking it entirely.
-    scope_stats = collect_scope_stats(API, BANK)
-    if scope_stats is not None:
-        payload.update(scope_stats)
-    else:
-        payload["scope_total"] = None
+    # Same snapshot as every other figure: the scope split of these observations.
+    payload.update(scope_stats(split_memories(items)[0]))
 
     print(json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
     return 0

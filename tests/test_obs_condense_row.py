@@ -91,6 +91,33 @@ console.log(obsCondenseDetail());
     assert "\u00d8 2.27 BELEGE PRO OBSERVATION" in detail
 
 
+def _unavailable_detail(reason_js: str) -> str:
+    source = QML.read_text()
+    funcs = source[source.index('    function obsCondenseDetail()'):source.index('    function resetObsHealth()')]
+    script = funcs + '''
+var root = {obsHealthUnavailable: true, obsHealthReason: ''' + reason_js + '''};
+root.obsUnavailableText = obsUnavailableText;
+console.log(obsCondenseDetail());
+'''
+    return subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_row_tooltip_names_why_the_bank_could_not_be_read():
+    # The helper reads the bank from Hindsight's database in one snapshot. Each
+    # error word points at a different thing to fix, so the tooltip keeps them apart.
+    assert _unavailable_detail('"unreachable"') == "HINDSIGHT-DATENBANK NICHT ERREICHBAR"
+    assert _unavailable_detail('"unconfigured"') == (
+        "KEIN ZUGANG ZUR HINDSIGHT-DATENBANK -- PG0-INSTANZ ODER PSQL FEHLT")
+    assert _unavailable_detail('"no_bank"') == "BANK NICHT VORHANDEN"
+    # A moving bank is no longer a reason: one snapshot cannot be mixed.
+    assert _unavailable_detail('"incomplete"') == "HINDSIGHT-DATENBANK NICHT ERREICHBAR"
+    assert "KEIN EINHEITLICHER BANKSTAND" not in QML.read_text()
+    text = QML.read_text()
+    assert 'root.obsHealthReason = payload && typeof payload.error === "string" ? payload.error : "unreachable"' in text
+    reset = text[text.index('    function resetObsHealth()'):text.index('    function gpuPowerText(')]
+    assert 'root.obsHealthReason = "unreachable"' in reset
+
+
 def test_row_is_wired_into_the_dashboard_and_reset_path():
     text = QML.read_text()
     assert "id: obsCondenseCard" in text
