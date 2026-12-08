@@ -70,7 +70,6 @@ def test_metric_denominators_and_short_labels_have_explanations():
     assert 'Anteil eines CPU-Threads' in source
     assert 'CPU-Gesamtwert: Durchschnitt' in source
     assert 'mainText: root.diskReserveDetail()' in source
-    assert 'VERDICHTET ' in source
 
 
 def test_fast_telemetry_age_tracks_the_oldest_successful_source():

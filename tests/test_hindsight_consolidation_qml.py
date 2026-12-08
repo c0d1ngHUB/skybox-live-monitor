@@ -18,7 +18,7 @@ def test_hindsight_card_distinguishes_active_waiting_idle_and_unavailable(tmp_pa
     service_source = source.split('        id: aiServicesSource\n')[1].split('\n    }', 1)[0]
     handler = service_source.split('onNewData: ', 1)[1]
     reset = source.split('    function resetServices()', 1)[1].split('    function resetNetwork()', 1)[0]
-    props = source[source.index('    property string hermesGatewayState:'):source.index('    // HINDSIGHT VERDICHTUNG row')]
+    props = source[source.index('    property string hermesGatewayState:'):source.index('    // df(1) view')]
     qml = '''import QtQuick
 import QtTest
 import org.kde.plasma.core as PlasmaCore

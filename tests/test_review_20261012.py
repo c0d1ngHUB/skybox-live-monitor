@@ -131,7 +131,7 @@ def test_unreadable_profile_directories_mark_maximum_partial(tmp_path, blocked):
 ])
 def test_timing_payload_marks_unavailable_and_partial(payload, unavailable, partial):
     source = (REPO / "contents/ui/main.qml").read_text()
-    block = source.split("id: hermesThinkSource", 1)[1].split("id: obsHealthSource", 1)[0]
+    block = source.split("id: hermesThinkSource", 1)[1].split("id: aiServicesSource", 1)[0]
     body = block.split("onNewData: function(source, data) {", 1)[1].rsplit("\n        }", 1)[0]
     script = "var root={hermesMaxThinkSeconds:999,hermesMaxThinkService:'old',hermesMaxThinkUnavailable:false,hermesMaxThinkPartial:false};var buffer='',source='';function disconnectSource(){};"
     script += "function handle(data){" + body + "}\nhandle(" + json.dumps({"stdout": json.dumps(payload), "exit code": 0}) + ");console.log(JSON.stringify(root));"

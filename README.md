@@ -77,29 +77,11 @@ Memory figures use one unit family everywhere (GiB / MiB).
 - The Hindsight status card shows running and queued consolidation **jobs**, not
   fact counts. It polls the local operations API across all visible banks every
   15 seconds. An incomplete or failed poll shows **KEINE DATEN**, not zero jobs.
-- Hindsight observation health: the card reports the quality signals that
-  survive a bank rebuild — **MERGE** (share of observations that merged more than
-  one raw fact; higher is better, because consolidation that never merges only
-  copies raw facts), **BACKLOG** (raw facts that no observation references and that
-  carry no `consolidated_at`; must stay 0 — the remaining unreferenced-but-processed
-  facts are an upstream bookkeeping artifact), **SCOPE n Δ d** (distinct observation
-  scopes and their trend — `observation_scopes` comes from the source fact's tags
-  and consolidation only merges inside one scope), **DRIFT n** (scopes whose tag set
-  only wraps an existing one: a tag permutation that splits a pool which already
-  existed) and **LAG** (how far the newest observation trails the newest raw fact).
-  **UNTAG p%** is the share of observations sitting in the single untagged catch-all
-  scope, so the scope count is never read without the concentration behind it.
-  Thresholds arrive in the helper payload. The color is healthy only when MERGE
-  reaches its target, the backlog is 0, LAG is small and the scope count did not
-  grow into tag drift between two valid polls — a rising count without new drift is
-  a new topic and stays healthy; an unknown trend is muted. The tooltip adds the
-  consolidation throughput of the payload's window (LAG alone stays near zero as
-  long as any recent fact got consolidated), the all-time tagless/single-proof
-  percentages and a deterministic sample audit of the unreferenced facts
-  (`contents/code/hindsight_observation_health.py --orphan-audit` prints the sampled
-  rows). The frozen pre-reset reference (1009 observations, 37.6% merges) was dropped
-  in favour of a rolling merge trend of the card's own polls, which is memory only
-  and restarts with the widget.
+- **HINDSIGHT QUALITÄT** shows **NOCH NICHT GEMESSEN** until a dedicated quality
+  benchmark is available. Reference coverage, merge rate and mean proof count
+  are processing statistics, not measures of factual quality. The standalone
+  `hindsight_observation_health.py` diagnostic remains available via CLI but is
+  no longer polled by this row. The separate job status is unchanged.
 - Manual **Qwen 3.8 start/stop button** in the KI-DIENSTE (AI services) header. It reads the
   real Qwen server unit (not the always-on gateway), treats a sleeping model as
   still ON, and calls the existing `~/.local/bin/qwen38-start` / `qwen38-stop`

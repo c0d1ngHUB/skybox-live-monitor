@@ -72,20 +72,6 @@ PlasmoidItem {
     property string hermesGatewayState: "UNKNOWN"
     property string hindsightState: "UNKNOWN"
     property var hindsightConsolidation: null
-    // HINDSIGHT VERDICHTUNG row, read by contents/code/hindsight_observation_health.py.
-    // Only the condensation numbers are displayed; the helper still ships the full
-    // health payload (backlog, scope drift, orphan audit) for its CLI.
-    property int obsCount: 0
-    property real obsMergePct: -1
-    property int obsMerged: -1
-    property int obsOrphans: -1
-    property int obsRawFacts: -1
-    // Share of raw facts referenced by an observation and the mean proof_count
-    // per observation (informational, no health gate).
-    property real obsReferencedPct: -1
-    property real obsAvgProofs: -1
-    property bool obsHealthUnavailable: true
-
     // df(1) view, read by contents/code/disk_usage.py. The Plasma sensors cannot
     // express it: disk/all/used counts the filesystem reserve as used and
     // disk/all/free is f_bavail, so neither yields df's "used".
@@ -188,7 +174,7 @@ PlasmoidItem {
     property color orange: "#FF9F43"
     property color warning: "#FFD166"
     property color critical: "#FF6B6B"
-    // Neon green of the HINDSIGHT VERDICHTUNG row (Markus, 2026-11-26).
+    // Neon green of the HINDSIGHT QUALITÄT row (Markus, 2026-11-26).
     property color neonGreen: "#39FF14"
     // Healthy structure stays quiet; warning and critical states retain full semantic color.
     property color quietBorder: Qt.rgba(0.63, 0.78, 0.85, 0.28)
@@ -367,62 +353,6 @@ PlasmoidItem {
         // the thread count that disambiguates the per-process percentages.
         return root.cpuCoreCount > 0 ? temp + " · " + root.cpuCoreCount + "T" : temp
     }
-    // --- Hindsight VERDICHTUNG -------------------------------------------
-    function fmtPct1(value) {
-        if (value === null || value === undefined || value < 0 || !isFinite(value)) return "--"
-        return (Math.round(value * 10) / 10).toFixed(1) + "%"
-    }
-
-    // Whole percent: a health indicator does not need a decimal, and every extra
-    // glyph costs card width on the narrow side monitor.
-    function fmtPct0(value) {
-        if (value === null || value === undefined || value < 0 || !isFinite(value)) return "--"
-        return Math.round(value) + "%"
-    }
-
-    function obsInt(value) {
-        if (value === null || value === undefined || value < 0 || !isFinite(value)) return "?"
-        return String(Math.round(value))
-    }
-
-    // HINDSIGHT VERDICHTUNG: how much of the raw input ends up condensed.
-    // ERFASST = raw facts referenced by >= 1 observation, VERDICHTET =
-    // observations with >= 2 proofs, Ø = mean proofs per observation.
-    // Informational only.
-    function obsCondenseLabel() {
-        if (root.obsHealthUnavailable) return "? UNBEKANNT"
-        var avg = (root.obsAvgProofs < 0 || !isFinite(root.obsAvgProofs)) ? "--" : root.obsAvgProofs.toFixed(2)
-        return "ERFASST " + root.fmtPct0(root.obsReferencedPct) + " · VERDICHTET " + root.fmtPct0(root.obsMergePct)
-            + " · Ø " + avg + " BELEGE"
-    }
-
-    function obsCondenseDetail() {
-        if (root.obsHealthUnavailable) return "API NICHT ERREICHBAR"
-        var avg = (root.obsAvgProofs < 0 || !isFinite(root.obsAvgProofs)) ? "--" : root.obsAvgProofs.toFixed(2)
-        var referenced = (root.obsRawFacts >= 0 && root.obsOrphans >= 0) ? root.obsRawFacts - root.obsOrphans : -1
-        return [
-            "ERFASST " + root.fmtPct1(root.obsReferencedPct) + " (" + root.obsInt(referenced) + " VON "
-                + root.obsInt(root.obsRawFacts) + " ROHFAKTEN IN MIND. 1 OBSERVATION)",
-            "VERDICHTET " + root.fmtPct1(root.obsMergePct) + " (" + root.obsInt(root.obsMerged) + " VON "
-                + root.obsInt(root.obsCount) + " OBSERVATIONEN MIT MIND. 2 BELEGEN)",
-            "Ø " + avg + " BELEGE PRO OBSERVATION",
-            "HINWEIS: BEIM VERDICHTEN VERLIERT DER UNTERLEGENE FAKT SEINE REFERENZ -- ERFASST IST EINE UNTERGRENZE"
-        ].join("\n")
-    }
-
-    // One reset path for both failure modes (unreachable API, malformed payload):
-    // every metric goes back to "unknown" so no stale number survives a failed poll.
-    function resetObsHealth() {
-        root.obsHealthUnavailable = true
-        root.obsCount = 0
-        root.obsMergePct = -1
-        root.obsMerged = -1
-        root.obsOrphans = -1
-        root.obsRawFacts = -1
-        root.obsReferencedPct = -1
-        root.obsAvgProofs = -1
-    }
-
     function gpuPowerText(drawValue, limitValue) {
         var draw = MonitorLogic.sensorNumber(drawValue)
         var limit = Number(limitValue)
@@ -754,22 +684,23 @@ PlasmoidItem {
                         }
                     }
                     Rectangle {
-                        id: obsCondenseCard
+                        id: hindsightQualityCard
                         width: parent.width
                         height: 28
                         radius: 9
                         color: Qt.rgba(0, 0, 0, 0.22)
                         border.width: 1
-                        border.color: root.obsHealthUnavailable ? root.warning : root.quietBorder
+                        border.color: root.quietBorder
                         PlasmaCore.ToolTipArea {
                             anchors.fill: parent
-                            mainText: root.obsCondenseDetail()
+                            mainText: "Noch keine Qualitätsprüfung für diese Bank vorhanden."
                         }
                         Text {
                             anchors.left: parent.left
                             anchors.leftMargin: 10
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "HINDSIGHT VERDICHTUNG"
+                            id: hindsightQualityTitle
+                            text: "HINDSIGHT QUALITÄT"
                             color: root.neonGreen
                             font.family: "DejaVu Sans Mono"
                             font.pixelSize: 14
@@ -779,8 +710,11 @@ PlasmoidItem {
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             anchors.verticalCenter: parent.verticalCenter
-                            text: root.obsCondenseLabel()
-                            color: root.obsHealthUnavailable ? root.muted : root.neonGreen
+                            anchors.left: hindsightQualityTitle.right
+                            anchors.leftMargin: 8
+                            horizontalAlignment: Text.AlignRight
+                            text: "NOCH NICHT GEMESSEN"
+                            color: root.muted
                             font.family: "DejaVu Sans Mono"
                             font.pixelSize: 13
                             font.bold: true
@@ -1574,55 +1508,6 @@ PlasmoidItem {
         }
     }
 
-    // Hindsight observation health: reports the rebuild-proof quality signals
-    // (MERGE, BACKLOG, LAG) plus the scope structure that actually explains them --
-    // tag drift among the scopes and the share of observations sitting in the single
-    // untagged catch-all pool. The consolidation throughput and the sample audit of
-    // the unreferenced facts replace the old frozen pre-reset reference. The all-time
-    // TAGS-0/PROOF-1 percentages stay in the tooltip as context only.
-    PlasmaSupport.DataSource {
-        id: obsHealthSource
-        engine: "executable"
-        connectedSources: []
-        property string scriptPath: MonitorLogic.localFilePath(Qt.resolvedUrl("../code/hindsight_observation_health.py"))
-        property string command: "python3 " + MonitorLogic.shellQuote(scriptPath)
-        property string buffer: ""
-        onNewData: function(source, data) {
-            buffer += data["stdout"] || ""
-            if (data["exit code"] === undefined) return
-            var payload = null
-            try { payload = JSON.parse(buffer.trim()) } catch (error) { payload = null }
-            buffer = ""
-            disconnectSource(source)
-            // Explicit drift signal: an unreachable API or malformed payload
-            // resets the card instead of leaving stale numbers on screen.
-            if (!payload || payload.error) {
-                root.resetObsHealth()
-                return
-            }
-            var tagless = Number(payload.tagless_pct)
-            var single = Number(payload.single_proof_pct)
-            if (isNaN(tagless) || isNaN(single)) {
-                root.resetObsHealth()
-                return
-            }
-            root.obsHealthUnavailable = false
-            root.obsCount = Number(payload.observations) || 0
-            // Null means "field absent", which must not read as 0 on the card.
-            function numOr(value, fallback) {
-                if (value === null || value === undefined) return fallback
-                var parsed = Number(value)
-                return isNaN(parsed) ? fallback : parsed
-            }
-            root.obsMergePct = numOr(payload.merge_pct, -1)
-            root.obsMerged = numOr(payload.merged, -1)
-            root.obsOrphans = numOr(payload.orphans, -1)
-            root.obsRawFacts = numOr(payload.raw_facts, -1)
-            root.obsReferencedPct = numOr(payload.referenced_pct, -1)
-            root.obsAvgProofs = numOr(payload.avg_proofs, -1)
-        }
-    }
-
     PlasmaSupport.DataSource {
         id: aiServicesSource
         engine: "executable"
@@ -1852,7 +1737,6 @@ PlasmoidItem {
         processCountSource.connectSource(processCountSource.command)
         hermesThinkSource.connectSource(hermesThinkSource.command)
         aiServicesSource.connectSource(aiServicesSource.command)
-        obsHealthSource.connectSource(obsHealthSource.command)
         netDetectSource.connectSource(netDetectSource.command)
         diskUsageSource.connectSource(diskUsageSource.command)
         root.currentTime = root.refreshClock()
@@ -1913,16 +1797,6 @@ PlasmoidItem {
         repeat: true
         onTriggered: aiServicesSource.connectSource(aiServicesSource.command)
     }
-
-    // Observation health moves only when a consolidation run writes rows, so a
-    // 5-minute cadence is far below the signal's rate of change.
-    Timer {
-        interval: 300000
-        running: true
-        repeat: true
-        onTriggered: obsHealthSource.connectSource(obsHealthSource.command)
-    }
-
 
     Timer {
         interval: 1000
