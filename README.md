@@ -77,19 +77,26 @@ Memory figures use one unit family everywhere (GiB / MiB).
 - The Hindsight status card shows running and queued consolidation **jobs**, not
   fact counts. It polls the local operations API across all visible banks every
   15 seconds. An incomplete or failed poll shows **KEINE DATEN**, not zero jobs.
-- **HINDSIGHT QUALITÄT** has no automatic poll. **JETZT PRÜFEN** starts a fresh,
-  sequential, read-only Recall regression against local Hindsight (`hermes`,
-  loopback port 9177). It shows only the count of cases with all answer-key parts
-  in the top five API results; it does not grade source fidelity or final answers.
-  The tooltip records the most recent successful result, time, suite and API
-  version for the widget session. Failed checks are not scored. A per-user lock
-  prevents parallel checks, and the subprocess has a hard time limit. Provide a
-  private `hindsight-quality.json` under `$XDG_CONFIG_HOME/skybox-live-monitor/`
-  (default `~/.config/skybox-live-monitor/`) with a version and a list of cases,
-  e.g. `{"version":"test-v1","cases":[{"query":"Example question","parts":[["answer pattern"]]}]}`.
-  Each part is a list of case-insensitive regexes required in the same hit;
-  all parts must be present somewhere in the top five. Version the suite when
-  changing case keys. Keep real test cases and secrets out of the public repo.
+- **HINDSIGHT QUALITÄT** shows the latest answer-quality benchmark of the Hindsight
+  bank, e.g. `RICHTIG 38/52 · BELEGE 41/52 · VERALTET 4/20 · ENTHALTUNG 7/8` and
+  the local date/time of the last successful check. RICHTIG counts fully correct
+  final answers, BELEGE cases whose required evidence reached the answer context,
+  VERALTET answers that presented an outdated state as current (lower is better),
+  ENTHALTUNG correct "not stored" answers to questions without stored knowledge.
+  Against an earlier baseline of the same suite version each value gets ▲/▼ and is
+  green when better, yellow when worse; the tooltip adds the baseline values, the
+  paired per-case comparison and the generation noise. The benchmark runs outside
+  the widget; the row only reads its summary every 5 minutes with the local,
+  read-only helper `hindsight_answer_quality.py` (no network). The producer writes
+  `$XDG_STATE_HOME/skybox-live-monitor/hindsight-answer-quality.json` (default
+  `~/.local/state/…`, schema `skybox.hindsight-answer-quality.v1`: `suite`, `run`,
+  `metrics` with `num`/`den` for `correct`, `evidence`, `stale_as_current`,
+  `abstain_ok`, optional `baseline`, `paired`, `noise`, `last_attempt`); write it
+  atomically (temporary file in the same directory, then rename), because a partly
+  written file reads as invalid. Arrows need an earlier baseline run. Without a
+  file the row shows **NOCH NICHT GEMESSEN**, an invalid file shows **KEINE DATEN**,
+  and a newer failed run shows **FEHLER** with its time while the last good
+  values stay visible. Test questions never belong in this file or the repo.
   The standalone `hindsight_observation_health.py` CLI and separate job-status
   display are unaffected.
 - Manual **Qwen 3.8 start/stop button** in the KI-DIENSTE (AI services) header. It reads the

@@ -356,8 +356,155 @@ function gpuLoadPeak(state, nowMs) {
     return peak
 }
 
+// HINDSIGHT QUALITÄT: answer-quality summary written by the external benchmark.
+var HINDSIGHT_QUALITY_METRICS = [
+    { key: "correct", label: "RICHTIG", higherIsBetter: true,
+      meaning: "vollständig richtige Antworten" },
+    { key: "evidence", label: "BELEGE", higherIsBetter: true,
+      meaning: "alle nötigen Belege im Hermes-Kontext" },
+    { key: "stale_as_current", label: "VERALTET", higherIsBetter: false,
+      meaning: "veralteter Stand als aktuell genannt, weniger ist besser" },
+    { key: "abstain_ok", label: "ENTHALTUNG", higherIsBetter: true,
+      meaning: "bei Unbekanntem korrekt „nicht gespeichert“" }
+]
+
+function hindsightQualityStamp(iso) {
+    var moment = new Date(iso)
+    if (typeof iso !== "string" || iso === "" || isNaN(moment.getTime())) return ""
+    function pad(value) { return (value < 10 ? "0" : "") + value }
+    return pad(moment.getDate()) + "." + pad(moment.getMonth() + 1) + "." + moment.getFullYear()
+        + " " + pad(moment.getHours()) + ":" + pad(moment.getMinutes())
+}
+
+function hindsightQualityOk(payload) {
+    return !!(payload && payload.status === "ok" && payload.metrics && payload.run && payload.suite)
+}
+
+// Deltas only against an EARLIER, different run of the same suite version and denominator.
+function hindsightQualityBaselineEarlier(payload) {
+    return new Date(payload.baseline.finished_at).getTime() < new Date(payload.run.finished_at).getTime()
+}
+
+function hindsightQualityComparable(payload) {
+    return hindsightQualityOk(payload) && !!payload.baseline && !!payload.baseline.metrics
+        && payload.baseline.suite_version === payload.suite.version
+        && payload.baseline.run_id !== payload.run.id
+        && hindsightQualityBaselineEarlier(payload)
+}
+
+function hindsightQualityMetrics(payload) {
+    var views = []
+    if (!hindsightQualityOk(payload)) return views
+    var comparable = hindsightQualityComparable(payload)
+    for (var i = 0; i < HINDSIGHT_QUALITY_METRICS.length; i++) {
+        var spec = HINDSIGHT_QUALITY_METRICS[i]
+        var current = payload.metrics[spec.key]
+        var view = { label: spec.label, meaning: spec.meaning, value: current.num + "/" + current.den,
+                     base: "", delta: "", trend: "none" }
+        var base = comparable ? payload.baseline.metrics[spec.key] : null
+        if (base && base.den === current.den) {
+            var diff = current.num - base.num
+            view.base = base.num + "/" + base.den
+            view.trend = diff === 0 ? "same" : (diff > 0) === spec.higherIsBetter ? "better" : "worse"
+            view.delta = diff === 0 ? "" : (diff > 0 ? "▲" : "▼") + Math.abs(diff)
+        }
+        views.push(view)
+    }
+    return views
+}
+
+function hindsightQualityText(payload) {
+    var views = hindsightQualityMetrics(payload)
+    var parts = []
+    for (var i = 0; i < views.length; i++)
+        parts.push(views[i].label + " " + views[i].value + (views[i].delta ? " " + views[i].delta : ""))
+    return parts.join(" · ")
+}
+
+// Styled variant for the row: better = accent, worse = warning, otherwise ink.
+function hindsightQualityStyledText(payload, colors) {
+    var views = hindsightQualityMetrics(payload)
+    var parts = []
+    for (var i = 0; i < views.length; i++) {
+        var view = views[i]
+        var color = view.trend === "better" ? colors.better : view.trend === "worse" ? colors.worse : colors.normal
+        parts.push("<font color=\"" + color + "\">" + view.label + " " + view.value
+            + (view.delta ? " " + view.delta : "") + "</font>")
+    }
+    return parts.join("<font color=\"" + colors.separator + "\"> · </font>")
+}
+
+// A later failed run keeps the last good values but must not hide the failure.
+function hindsightQualityFailedLater(payload) {
+    if (!hindsightQualityOk(payload) || !payload.last_attempt || payload.last_attempt.status !== "failed") return false
+    return new Date(payload.last_attempt.at).getTime() > new Date(payload.run.finished_at).getTime()
+}
+
+function hindsightQualityStampText(payload) {
+    if (!hindsightQualityOk(payload)) return ""
+    // Short label: with deltas on all four values the row has no room for a longer word.
+    if (hindsightQualityFailedLater(payload))
+        return "FEHLER " + hindsightQualityStamp(payload.last_attempt.at)
+    return hindsightQualityStamp(payload.run.finished_at)
+}
+
+function hindsightQualityState(payload) {
+    if (payload === null || payload === undefined) return ""
+    if (payload.status === "missing") return "NOCH NICHT GEMESSEN"
+    if (!hindsightQualityOk(payload)) return "KEINE DATEN"
+    return ""
+}
+
+function hindsightQualityDetail(payload) {
+    var lines = []
+    if (payload === null || payload === undefined) {
+        lines.push("Ergebnisdatei wird gelesen …")
+    } else if (payload.status === "missing") {
+        lines.push("Noch keine Antwortqualitäts-Messung vorhanden.")
+    } else if (!hindsightQualityOk(payload)) {
+        lines.push("Ergebnisdatei fehlt oder ist ungültig" + (payload.reason ? " (" + payload.reason + ")" : "") + ".")
+    } else {
+        lines.push("Antwortqualität der Hindsight-Bank: Fragensatz " + payload.suite.name + " " + payload.suite.version
+            + " (" + payload.suite.cases + " Fälle, Sollantworten Stand " + payload.suite.as_of + ").")
+        lines.push("Letzte erfolgreiche Prüfung: " + hindsightQualityStamp(payload.run.finished_at)
+            + " · Antwortmodell " + payload.run.answer_model + " · Recall " + payload.run.recall + ".")
+        if (hindsightQualityFailedLater(payload))
+            lines.push("Spätere Prüfung am " + hindsightQualityStamp(payload.last_attempt.at)
+                + " fehlgeschlagen; angezeigt werden die Werte der letzten erfolgreichen Prüfung.")
+        var views = hindsightQualityMetrics(payload)
+        for (var i = 0; i < views.length; i++)
+            lines.push(views[i].label + " " + views[i].value + ": " + views[i].meaning
+                + (views[i].base ? " · Basis " + views[i].base : ""))
+        if (payload.baseline && payload.baseline.run_id === payload.run.id) {
+            lines.push("Dieser Lauf ist die Ausgangsmessung (Basis); Pfeile erscheinen ab der nächsten Prüfung.")
+        } else if (hindsightQualityComparable(payload)) {
+            lines.push("Basis: Messung vom " + hindsightQualityStamp(payload.baseline.finished_at) + ".")
+            if (payload.paired)
+                lines.push("Je Fall gegenüber Basis: " + payload.paired.better + " besser · " + payload.paired.worse
+                    + " schlechter · Verbesserung belegt: " + (payload.paired.improvement_proven ? "ja" : "nein")
+                    + " (p = " + String(payload.paired.p_value).replace(".", ",") + ").")
+        } else if (payload.baseline) {
+            lines.push(payload.baseline.suite_version !== payload.suite.version
+                ? "Basis gehört zu einem anderen Fragensatz; kein Vergleich."
+                : "Basis ist nicht älter als dieser Lauf; kein Vergleich.")
+        }
+        if (payload.noise)
+            lines.push("Rauschen der Antwortgenerierung: " + payload.noise.flips + " von " + payload.noise.of
+                + " Fällen kippen bei identischem Kontext.")
+    }
+    lines.push("Die Prüfung läuft außerhalb des Widgets; hier werden nur ihre Ergebnisse gelesen.")
+    return lines.join("\n")
+}
+
 if (typeof module !== "undefined") {
     module.exports = {
+        hindsightQualityStamp: hindsightQualityStamp,
+        hindsightQualityMetrics: hindsightQualityMetrics,
+        hindsightQualityText: hindsightQualityText,
+        hindsightQualityStyledText: hindsightQualityStyledText,
+        hindsightQualityStampText: hindsightQualityStampText,
+        hindsightQualityState: hindsightQualityState,
+        hindsightQualityDetail: hindsightQualityDetail,
         localFilePath: localFilePath,
         shellQuote: shellQuote,
         parseGpuLoads: parseGpuLoads,
