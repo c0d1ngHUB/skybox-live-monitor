@@ -91,7 +91,9 @@ Memory figures use one unit family everywhere (GiB / MiB).
   `$XDG_STATE_HOME/skybox-live-monitor/hindsight-answer-quality.json` (default
   `~/.local/state/…`, schema `skybox.hindsight-answer-quality.v1`: `suite`, `run`,
   `metrics` with `num`/`den` for `correct`, `evidence`, `stale_as_current`,
-  `abstain_ok`, optional `baseline`, `paired`, `noise`, `last_attempt`). Without a
+  `abstain_ok`, optional `baseline`, `paired`, `noise`, `last_attempt`); write it
+  atomically (temporary file in the same directory, then rename), because a partly
+  written file reads as invalid. Arrows need an earlier baseline run. Without a
   file the row shows **NOCH NICHT GEMESSEN**, an invalid file shows **KEINE DATEN**,
   and a newer failed run shows **FEHLER** with its time while the last good
   values stay visible. Test questions never belong in this file or the repo.

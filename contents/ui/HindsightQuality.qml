@@ -18,6 +18,9 @@ Rectangle {
     property color muted: "#A0C8D8"
     property color warning: "#FFD166"
     readonly property int pollIntervalMs: 300000
+    property int watchdogMs: 30000
+    readonly property bool polling: source.busy
+    readonly property string helperCommand: source.command
     property var payload: null
     readonly property string stateText: MonitorLogic.hindsightQualityState(payload)
     readonly property string detail: MonitorLogic.hindsightQualityDetail(payload)
@@ -79,30 +82,39 @@ Rectangle {
         connectedSources: []
         property bool busy: false
         property int requestId: 0
-        property double startedMs: 0
         property string buffer: ""
         property string scriptPath: MonitorLogic.localFilePath(Qt.resolvedUrl("../code/hindsight_answer_quality.py"))
         property string command: "timeout -k 2s 15s python3 -I " + MonitorLogic.shellQuote(scriptPath) + " # skybox-quality-" + (requestId % 4)
-        onNewData: function(name, data) {
-            if (name !== command) return
-            buffer += data["stdout"] || ""
-            if (data["exit code"] === undefined) return
-            disconnectSource(name); busy = false
-            let result = null
-            try { result = JSON.parse(buffer.trim()) } catch (error) {}
-            row.payload = result && typeof result === "object" && typeof result.status === "string"
-                ? result : { status: "invalid", reason: "helper" }
-            buffer = ""
-        }
+        onNewData: function(name, data) { row.handleData(name, data) }
+    }
+    // Only the running request may deliver data; late output of an abandoned one is ignored.
+    function handleData(name, data) {
+        if (!source.busy || name !== source.command) return
+        source.buffer += data["stdout"] || ""
+        if (data["exit code"] === undefined) return
+        let result = null
+        try { result = JSON.parse(source.buffer.trim()) } catch (error) {}
+        finishPoll()
+        payload = result && typeof result === "object" && typeof result.status === "string"
+            ? result : { status: "invalid", reason: "helper" }
+    }
+    function finishPoll() {
+        watchdog.stop()
+        source.disconnectSource(source.command)
+        source.busy = false
+        source.buffer = ""
     }
     function poll() {
-        if (source.busy) {
-            if (Date.now() - source.startedMs <= 30000) return
-            source.disconnectSource(source.command)
-        }
-        source.requestId++; source.startedMs = Date.now()
-        source.busy = true; source.buffer = ""; source.connectSource(source.command)
+        if (source.busy) return  // a hung request is ended by the watchdog, not by the next poll
+        source.requestId++
+        source.busy = true
+        source.buffer = ""
+        watchdog.restart()
+        source.connectSource(source.command)
     }
+    // Backstop for a helper that never reports an exit code (`timeout` kills it after 15 s anyway).
+    // Abandoning keeps the last displayed values; the next scheduled poll starts a fresh request.
+    Timer { id: watchdog; interval: row.watchdogMs; repeat: false; onTriggered: row.finishPoll() }
     Timer { interval: row.pollIntervalMs; running: true; repeat: true; onTriggered: row.poll() }
     Component.onCompleted: poll()
 }

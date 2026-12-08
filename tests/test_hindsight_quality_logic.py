@@ -60,6 +60,12 @@ def test_no_delta_for_baseline_itself_other_suite_or_other_denominator():
     assert call('hindsightQualityText', other_den).startswith('RICHTIG 40/52 · BELEGE')
     assert 'Ausgangsmessung' in call('hindsightQualityDetail', same_run)
     assert 'anderen Fragensatz' in call('hindsightQualityDetail', other_suite)
+    newer_base = dict(PAYLOAD, baseline=dict(PAYLOAD['baseline'], finished_at='2027-02-01T05:00:00+01:00'))
+    same_time = dict(PAYLOAD, baseline=dict(PAYLOAD['baseline'], finished_at=PAYLOAD['run']['finished_at']))
+    for payload in (newer_base, same_time):
+        text = call('hindsightQualityText', payload)
+        assert '▲' not in text and '▼' not in text, text
+        assert 'nicht älter als dieser Lauf' in call('hindsightQualityDetail', payload)
 
 
 def test_detail_explains_every_value_without_artifacts():

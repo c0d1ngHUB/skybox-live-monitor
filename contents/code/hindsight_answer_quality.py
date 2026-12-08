@@ -54,7 +54,9 @@ def read_summary(path):
         raise Invalid('too_large')
     try:
         return json.loads(data.decode('utf-8'), parse_constant=_reject_constant)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+    except Invalid:
+        raise
+    except (ValueError, RecursionError) as error:  # incl. JSONDecodeError, bad UTF-8, int too long
         raise Invalid('json') from error
 
 
@@ -83,7 +85,9 @@ def _stamp(value, field):
         moment = datetime.fromisoformat(value)
     except ValueError as error:
         raise Invalid(field) from error
-    if moment.tzinfo is None:
+    offset = moment.utcoffset()
+    # JavaScript Date only parses whole-minute offsets (±HH:mm); anything else would show no time.
+    if offset is None or offset.total_seconds() % 60:
         raise Invalid(field)
     return moment.isoformat(timespec='seconds')
 

@@ -84,6 +84,8 @@ def mutate(path, value):
     (('metrics', 'abstain_ok', 'num'), True, 'metrics.abstain_ok'),
     (('metrics', 'stale_as_current'), KeyError, 'metrics.stale_as_current'),
     (('run', 'finished_at'), '2026-12-08T23:41:07', 'run.finished_at'),
+    # JavaScript Date cannot parse a seconds offset: the row would lose its time and FEHLER state.
+    (('run', 'finished_at'), '2026-12-08T23:41:07+01:00:30', 'run.finished_at'),
     (('run', 'answer_model'), '<b>x</b>', 'run.answer_model'),
     (('suite', 'version'), '', 'suite.version'),
     (('baseline', 'metrics', 'correct', 'den'), -1, 'baseline.metrics.correct'),
@@ -102,7 +104,8 @@ def test_malformed_summary_is_invalid_with_reason(tmp_path, path, value, reason)
     (b'{"schema": NaN}', 'number'),
     (b'[' * 30000 + b']' * 30000, 'json'),
     (b' ' * (64 * 1024 + 1), 'too_large'),
-])
+    (b'{"schema": ' + b'1' * 5000 + b'}', 'json'),
+], ids=['truncated', 'bad-utf8', 'nan', 'deep-nesting', 'oversize', 'huge-int'])
 def test_unparseable_summary_is_invalid(tmp_path, raw, reason):
     assert run_helper(tmp_path, raw=raw) == {'status': 'invalid', 'reason': reason}
 

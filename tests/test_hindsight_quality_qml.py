@@ -88,6 +88,7 @@ Item {
             verify(status.text.indexOf("▲") < 0 && status.text.indexOf("▼") < 0)
             verify(row.detail.indexOf("Ausgangsmessung") >= 0)
             verify(status.x + status.width <= stamp.x)
+            if (status.fontInfo.family === "DejaVu Sans Mono") verify(!status.truncated, status.fontInfo.family)
 
             row.poll()
             tryCompare(status, "plainText", "RICHTIG 41/52 ▲3 · BELEGE 41/52 · VERALTET 2/20 ▼2 · ENTHALTUNG 6/8 ▼1", 4000)
@@ -123,3 +124,78 @@ Item {
                          env=dict(os.environ, QT_QPA_PLATFORM='offscreen', TZ='Europe/Vienna'))
     assert run.returncode == 0, (run.stdout + run.stderr).decode(errors='replace')
     assert (code / 'count').read_text() == '5'
+
+
+def test_helper_is_time_bounded_and_uses_bounded_source_names():
+    source = (ROOT / 'contents/ui/HindsightQuality.qml').read_text()
+    assert 'property string command: "timeout -k 2s 15s python3 -I " + MonitorLogic.shellQuote(scriptPath)' in source
+    assert '" # skybox-quality-" + (requestId % 4)' in source
+    assert 'property int watchdogMs: 30000' in source
+
+
+def test_hung_poll_is_abandoned_keeps_values_and_ignores_late_data(tmp_path):
+    """A helper that never exits is ended by the watchdog; the last values stay and its late
+    output (or any other source name) cannot overwrite the row."""
+    ui = tmp_path / 'widget/ui'
+    code = tmp_path / 'widget/code'
+    ui.mkdir(parents=True)
+    code.mkdir()
+    shutil.copyfile(ROOT / 'contents/ui/HindsightQuality.qml', ui / 'HindsightQuality.qml')
+    shutil.copyfile(ROOT / 'contents/code/monitor_logic.js', code / 'monitor_logic.js')
+    (code / 'payloads.json').write_text(json.dumps([FIRST, LATER], ensure_ascii=False))
+    (code / 'hindsight_answer_quality.py').write_text('''import json, time
+from pathlib import Path
+here = Path(__file__).parent
+count = here / 'count'
+n = int(count.read_text()) + 1 if count.exists() else 1
+count.write_text(str(n))
+payloads = json.loads((here / 'payloads.json').read_text())
+if n == 2:
+    time.sleep(3)  # hangs far beyond the test watchdog, then prints a result nobody may use
+    print(json.dumps({'status': 'missing'}))
+else:
+    print(json.dumps(payloads[0 if n == 1 else 1], ensure_ascii=False))
+''')
+    late = json.dumps({'status': 'missing'})
+    qml = '''import QtQuick
+import QtTest
+import "widget/ui" as Monitor
+Item {
+    width: 950; height: 48
+    Monitor.HindsightQuality { id: row; width: parent.width; watchdogMs: 400 }
+    TestCase {
+        name: "HindsightQualityWatchdog"; when: windowShown
+        function test_watchdog() {
+            var status = findChild(row, "hindsightQualityStatus")
+            tryCompare(status, "plainText", "RICHTIG 38/52 · BELEGE 41/52 · VERALTET 4/20 · ENTHALTUNG 7/8", 4000)
+            verify(!row.polling)
+            var firstCommand = row.helperCommand
+
+            row.poll()                       // second helper call hangs
+            verify(row.polling)
+            var hungCommand = row.helperCommand
+            verify(hungCommand !== firstCommand)
+            row.poll()                       // a poll while busy must not start a second request
+            compare(row.helperCommand, hungCommand)
+            tryCompare(row, "polling", false, 2000)    // watchdog ended it
+            compare(status.plainText, "RICHTIG 38/52 · BELEGE 41/52 · VERALTET 4/20 · ENTHALTUNG 7/8")
+
+            // Late output of the abandoned request and data under any other name are ignored.
+            row.handleData(hungCommand, { "stdout": 'LATE', "exit code": 0 })
+            row.handleData("stale-name", { "stdout": 'LATE', "exit code": 0 })
+            compare(status.plainText, "RICHTIG 38/52 · BELEGE 41/52 · VERALTET 4/20 · ENTHALTUNG 7/8")
+            wait(3200)                        // the hung helper finishes meanwhile
+            compare(status.plainText, "RICHTIG 38/52 · BELEGE 41/52 · VERALTET 4/20 · ENTHALTUNG 7/8")
+
+            row.poll()                       // the next scheduled poll works normally
+            tryCompare(status, "plainText", "RICHTIG 41/52 ▲3 · BELEGE 41/52 · VERALTET 2/20 ▼2 · ENTHALTUNG 6/8 ▼1", 4000)
+            verify(!row.polling)
+        }
+    }
+}
+'''.replace("'LATE'", json.dumps(late))
+    (tmp_path / 'tst_hindsight_quality_watchdog.qml').write_text(qml)
+    run = subprocess.run([qml_runner(tmp_path), '-input', str(tmp_path)], capture_output=True, timeout=40,
+                         env=dict(os.environ, QT_QPA_PLATFORM='offscreen', TZ='Europe/Vienna'))
+    assert run.returncode == 0, (run.stdout + run.stderr).decode(errors='replace')
+    assert (code / 'count').read_text() == '3'

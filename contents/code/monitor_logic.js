@@ -380,11 +380,16 @@ function hindsightQualityOk(payload) {
     return !!(payload && payload.status === "ok" && payload.metrics && payload.run && payload.suite)
 }
 
-// Deltas only against a different run of the same suite version and denominator.
+// Deltas only against an EARLIER, different run of the same suite version and denominator.
+function hindsightQualityBaselineEarlier(payload) {
+    return new Date(payload.baseline.finished_at).getTime() < new Date(payload.run.finished_at).getTime()
+}
+
 function hindsightQualityComparable(payload) {
     return hindsightQualityOk(payload) && !!payload.baseline && !!payload.baseline.metrics
         && payload.baseline.suite_version === payload.suite.version
         && payload.baseline.run_id !== payload.run.id
+        && hindsightQualityBaselineEarlier(payload)
 }
 
 function hindsightQualityMetrics(payload) {
@@ -479,7 +484,9 @@ function hindsightQualityDetail(payload) {
                     + " schlechter · Verbesserung belegt: " + (payload.paired.improvement_proven ? "ja" : "nein")
                     + " (p = " + String(payload.paired.p_value).replace(".", ",") + ").")
         } else if (payload.baseline) {
-            lines.push("Basis gehört zu einem anderen Fragensatz; kein Vergleich.")
+            lines.push(payload.baseline.suite_version !== payload.suite.version
+                ? "Basis gehört zu einem anderen Fragensatz; kein Vergleich."
+                : "Basis ist nicht älter als dieser Lauf; kein Vergleich.")
         }
         if (payload.noise)
             lines.push("Rauschen der Antwortgenerierung: " + payload.noise.flips + " von " + payload.noise.of
