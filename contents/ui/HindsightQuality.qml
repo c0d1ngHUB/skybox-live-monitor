@@ -3,6 +3,8 @@ import QtQuick.Controls as QQC2
 import org.kde.plasma.plasma5support as PlasmaSupport
 import "../code/monitor_logic.js" as MonitorLogic
 
+// Read-only display of the latest Hindsight answer-quality benchmark. The
+// benchmark itself runs outside the widget; this row only polls its summary.
 Rectangle {
     id: row
     height: 28
@@ -15,55 +17,10 @@ Rectangle {
     property color ink: "#E8F7FF"
     property color muted: "#A0C8D8"
     property color warning: "#FFD166"
-    property int requestId: 0
-    property string activeCommand: ""
-    property string stdoutBuffer: ""
-    property string problem: ""
-    property string lastResult: ""
-    readonly property bool busy: activeCommand !== ""
-    readonly property string detail: "Manueller, lesender Recall-Test der Bank hermes. Gezählt werden Fälle, deren erwartete Antwortteile in den ersten fünf API-Treffern vorkommen. Kein Nachweis für Quellentreue oder Antwortqualität."
-        + (lastResult ? "\n\nLetzter erfolgreicher Lauf: " + lastResult : "")
-        + (problem ? "\n\n" + problem : "")
-
-    function startCheck() {
-        if (busy) return
-        problem = ""
-        stdoutBuffer = ""
-        requestId++
-        activeCommand = executable.command
-        watchdog.start()
-        executable.connectSource(activeCommand)
-    }
-
-    function finishCheck() {
-        watchdog.stop()
-        executable.disconnectSource(activeCommand)
-        activeCommand = ""
-        stdoutBuffer = ""
-    }
-
-    function handleData(source, data) {
-        if (!busy || source !== activeCommand) return
-        stdoutBuffer += data["stdout"] || ""
-        if (data["exit code"] === undefined) return
-        let result = null
-        try { result = JSON.parse(stdoutBuffer) } catch (error) {}
-        if (Number(data["exit code"]) === 0 && result && result.status === "ok"
-                && Number.isInteger(result.hits) && Number.isInteger(result.total)
-                && result.total > 0 && result.hits >= 0 && result.hits <= result.total
-                && typeof result.checked_at === "string" && typeof result.suite === "string"
-                && typeof result.api_version === "string") {
-            status.score = result.hits + "/" + result.total
-            lastResult = status.score + " · " + result.checked_at + " · " + result.suite + " · API " + result.api_version
-        } else if (result && result.status === "unconfigured") {
-            problem = "Kein lokaler Prüfsatz eingerichtet."
-        } else if (result && result.status === "busy") {
-            problem = "Eine Hindsight-Qualitätsprüfung läuft bereits."
-        } else {
-            problem = "Abruf fehlgeschlagen oder Zeitlimit erreicht; kein neuer Messwert."
-        }
-        finishCheck()
-    }
+    readonly property int pollIntervalMs: 300000
+    property var payload: null
+    readonly property string stateText: MonitorLogic.hindsightQualityState(payload)
+    readonly property string detail: MonitorLogic.hindsightQualityDetail(payload)
 
     Text {
         id: title
@@ -79,76 +36,73 @@ Rectangle {
     Text {
         id: status
         objectName: "hindsightQualityStatus"
-        property string score: ""
         anchors.left: title.right
         anchors.leftMargin: 8
-        anchors.right: checkButton.left
-        anchors.rightMargin: 8
+        anchors.right: stamp.left
+        anchors.rightMargin: stamp.text ? 10 : 0
         anchors.verticalCenter: parent.verticalCenter
-        text: row.busy ? "PRÜFUNG LÄUFT …"
-            : row.problem ? "PRÜFUNG FEHLGESCHLAGEN"
-            : score ? "ABRUF TOP 5: " + score : "NOCH NICHT GEMESSEN"
+        // Tests and accessibility read the plain value; the row renders the styled one.
+        readonly property string plainText: row.stateText || MonitorLogic.hindsightQualityText(row.payload)
+        textFormat: Text.StyledText
+        text: row.stateText || MonitorLogic.hindsightQualityStyledText(row.payload,
+            { better: row.accent, worse: row.warning, normal: row.ink, separator: row.muted })
         horizontalAlignment: Text.AlignRight
-        color: row.problem ? row.warning : row.muted
+        color: row.stateText === "KEINE DATEN" ? row.warning : row.muted
         font.family: "DejaVu Sans Mono"
         font.pixelSize: 13
         font.bold: true
         elide: Text.ElideRight
+        Accessible.name: "Hindsight Qualität: " + plainText
         HoverHandler { id: statusHover }
-        QQC2.ToolTip.visible: statusHover.hovered
+        QQC2.ToolTip.visible: statusHover.hovered || stampHover.hovered
         QQC2.ToolTip.delay: 450
         QQC2.ToolTip.text: row.detail
     }
-    QQC2.Button {
-        id: checkButton
-        objectName: "hindsightQualityCheckButton"
+    Text {
+        id: stamp
+        objectName: "hindsightQualityStamp"
         anchors.right: parent.right
-        anchors.rightMargin: 4
+        anchors.rightMargin: 10
         anchors.verticalCenter: parent.verticalCenter
-        height: 24
-        width: 132
-        enabled: !row.busy
-        focusPolicy: Qt.StrongFocus
-        hoverEnabled: true
-        text: "JETZT PRÜFEN"
-        Accessible.name: text
-        Accessible.description: row.detail
-        onClicked: row.startCheck()
-        QQC2.ToolTip.visible: hovered
-        QQC2.ToolTip.delay: 450
-        QQC2.ToolTip.text: row.detail
-        background: Rectangle {
-            radius: 6
-            border.width: checkButton.activeFocus ? 2 : 1
-            border.color: checkButton.activeFocus || checkButton.hovered ? row.accent : row.quietBorder
-            color: checkButton.down ? "#154751" : "#082A3A"
-        }
-        contentItem: Text {
-            text: checkButton.text
-            color: checkButton.enabled ? row.ink : row.muted
-            font.family: "DejaVu Sans Mono"
-            font.pixelSize: 12
-            font.bold: true
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
+        text: MonitorLogic.hindsightQualityStampText(row.payload)
+        color: text.indexOf("FEHLER ") === 0 ? row.warning : row.muted
+        font.family: "DejaVu Sans Mono"
+        font.pixelSize: 13
+        font.bold: true
+        HoverHandler { id: stampHover }
     }
 
+    // Source names rotate through a bounded set (see test_datasource_name_bound).
     PlasmaSupport.DataSource {
-        id: executable
+        id: source
         engine: "executable"
         connectedSources: []
-        property string scriptPath: MonitorLogic.localFilePath(Qt.resolvedUrl("../code/hindsight_quality.py"))
-        // Bound both the process lifetime and the number of Plasma engine keys.
-        property string command: "timeout -k 2s 62s python3 -I " + MonitorLogic.shellQuote(scriptPath) + " # skybox-quality-" + (row.requestId % 4)
-        onNewData: function(source, data) { row.handleData(source, data) }
-    }
-    Timer {
-        id: watchdog
-        interval: 68000
-        onTriggered: {
-            row.problem = "Zeitlimit erreicht; kein neuer Messwert."
-            row.finishCheck()
+        property bool busy: false
+        property int requestId: 0
+        property double startedMs: 0
+        property string buffer: ""
+        property string scriptPath: MonitorLogic.localFilePath(Qt.resolvedUrl("../code/hindsight_answer_quality.py"))
+        property string command: "timeout -k 2s 15s python3 -I " + MonitorLogic.shellQuote(scriptPath) + " # skybox-quality-" + (requestId % 4)
+        onNewData: function(name, data) {
+            if (name !== command) return
+            buffer += data["stdout"] || ""
+            if (data["exit code"] === undefined) return
+            disconnectSource(name); busy = false
+            let result = null
+            try { result = JSON.parse(buffer.trim()) } catch (error) {}
+            row.payload = result && typeof result === "object" && typeof result.status === "string"
+                ? result : { status: "invalid", reason: "helper" }
+            buffer = ""
         }
     }
+    function poll() {
+        if (source.busy) {
+            if (Date.now() - source.startedMs <= 30000) return
+            source.disconnectSource(source.command)
+        }
+        source.requestId++; source.startedMs = Date.now()
+        source.busy = true; source.buffer = ""; source.connectSource(source.command)
+    }
+    Timer { interval: row.pollIntervalMs; running: true; repeat: true; onTriggered: row.poll() }
+    Component.onCompleted: poll()
 }

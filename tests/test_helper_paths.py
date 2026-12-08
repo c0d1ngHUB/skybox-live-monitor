@@ -30,7 +30,7 @@ def test_all_helper_paths_are_covered():
     assert {row[1] for row in SOURCES} == {
         'disk_usage.py', 'hermes_max_think.py',
         'ai_services_status.py', 'gpu_telemetry.py', 'cpu_process_snapshot.py',
-        'network_interface.py', 'network_counters.sh', 'claude_usage.py', 'codex_usage.py', 'ollama_cloud_usage.py', 'hindsight_quality.py',
+        'network_interface.py', 'network_counters.sh', 'claude_usage.py', 'codex_usage.py', 'ollama_cloud_usage.py', 'hindsight_answer_quality.py',
     }
 
 
