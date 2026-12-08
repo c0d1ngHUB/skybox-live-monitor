@@ -706,13 +706,13 @@ def test_ai_services_and_dual_gpu_power_are_rendered_compactly():
     assert 'Layout.preferredHeight: 286' in text
     assert 'Layout.minimumHeight: 282' in text
     assert 'id: openAiOauthCard' not in text
-    # The HINDSIGHT OBS row was removed on request; VERDICHTUNG replaces it.
+    # The HINDSIGHT OBS row was removed on request; the quality row replaces it.
     assert 'id: obsHealthCard' not in text
     assert 'text: "HINDSIGHT OBS"' not in text
-    assert 'id: obsCondenseCard' in text
+    assert 'id: hindsightQualityCard' in text
 
 
-def test_obs_row_keeps_only_the_condensation_wiring():
+def test_old_observation_health_ui_stays_removed():
     text = source()
     # The old HINDSIGHT OBS health row (backlog, scope drift, untag, lag, merge
     # trend, orphan audit) was removed; its unused QML functions and properties
@@ -725,17 +725,6 @@ def test_obs_row_keeps_only_the_condensation_wiring():
         assert gone not in text, gone
     # The frozen pre-reset reference stays gone as well.
     assert 'VOR DEM RESET' not in text and 'SCOPE-BASIS' not in text
-    # Absent fields must not read as zero.
-    for field in ('merge_pct', 'merged', 'orphans', 'raw_facts', 'referenced_pct', 'avg_proofs'):
-        assert f'payload.{field}, -1' in text, field
-    # No stale values on screen when the API is unreachable or the payload is
-    # malformed: both branches go through one reset path that blanks every
-    # displayed metric.
-    assert text.count('root.resetObsHealth()') >= 2
-    reset = text[text.index('    function resetObsHealth()'):text.index('    function gpuPowerText(')]
-    for field in ('obsHealthUnavailable', 'obsCount', 'obsMergePct', 'obsMerged', 'obsOrphans',
-                  'obsRawFacts', 'obsReferencedPct', 'obsAvgProofs'):
-        assert f'root.{field} = ' in reset, f"resetObsHealth leaves {field} stale"
 
 
 def test_gpu_temperature_uses_warning_at_85_and_critical_at_90():
@@ -774,9 +763,9 @@ def test_openai_oauth_row_is_removed_everywhere():
         text = (root / rel).read_text().lower()
         assert 'openai' not in text, rel
         assert 'schlüssel' not in text, rel
-    # Block order without the row: service cards -> VERDICHTUNG -> CLAUDE.
+    # Block order without the row: service cards -> quality -> CLAUDE.
     text = source()
-    assert text.index('id: obsCondenseCard') < text.index('id: claudeUsage')
+    assert text.index('id: hindsightQualityCard') < text.index('id: claudeUsage')
 
 
 def test_hermes_live_panel_is_removed_everywhere():

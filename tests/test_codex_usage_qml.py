@@ -303,7 +303,7 @@ def test_codex_and_ollama_rows_keep_their_order_and_layout():
     block = text[text.index('// --- AI SERVICES section ---'):text.index('// --- SYSTEM LOAD section ---')]
     assert block.count('CodexUsage {') == 2 and block.count('ClaudeUsage {') == 1
     assert block.count('OllamaCloudUsage {') == 1
-    order = [block.index(s) for s in ('id: obsCondenseCard', 'id: claudeUsage', 'id: codexUsage\n',
+    order = [block.index(s) for s in ('id: hindsightQualityCard', 'id: claudeUsage', 'id: codexUsage\n',
                                       'id: ollamaCloudUsage', 'id: codexUsageMarion')]
     assert order == sorted(order), order
     assert block.count('poolEntry:') == 1 and 'poolEntry: "e4b59d"' in block
