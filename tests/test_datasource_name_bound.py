@@ -33,7 +33,7 @@ def command_expressions():
 
 def test_request_counter_commands_rotate_through_a_bounded_set():
     rows = [row for row in command_expressions() if 'requestId' in row[1]]
-    assert {name for name, _ in rows} >= {'QwenControl.qml', 'ClaudeUsage.qml', 'CodexUsage.qml'}, rows
+    assert {name for name, _ in rows} >= {'QwenControl.qml', 'ClaudeUsage.qml', 'CodexUsage.qml', 'HindsightQuality.qml'}, rows
     for component, expression in rows:
         js = f'''
 const MonitorLogic={{shellQuote:s=>"'"+s+"'"}};
@@ -43,6 +43,7 @@ const helperArgs=" --hermes-pool-entry '1449ff'";
 const names=new Set();
 let previous=null, consecutiveRepeat=false;
 for (let requestId=0; requestId<5000; requestId++) {{
+  const row={{requestId}};
   const command={expression};
   if (command===previous) consecutiveRepeat=true;
   names.add(command); previous=command;

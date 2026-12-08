@@ -683,43 +683,14 @@ PlasmoidItem {
                             }
                         }
                     }
-                    Rectangle {
+                    HindsightQuality {
                         id: hindsightQualityCard
                         width: parent.width
-                        height: 28
-                        radius: 9
-                        color: Qt.rgba(0, 0, 0, 0.22)
-                        border.width: 1
-                        border.color: root.quietBorder
-                        PlasmaCore.ToolTipArea {
-                            anchors.fill: parent
-                            mainText: "Noch keine Qualitätsprüfung für diese Bank vorhanden."
-                        }
-                        Text {
-                            anchors.left: parent.left
-                            anchors.leftMargin: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            id: hindsightQualityTitle
-                            text: "HINDSIGHT QUALITÄT"
-                            color: root.neonGreen
-                            font.family: "DejaVu Sans Mono"
-                            font.pixelSize: 14
-                            font.bold: true
-                        }
-                        Text {
-                            anchors.right: parent.right
-                            anchors.rightMargin: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: hindsightQualityTitle.right
-                            anchors.leftMargin: 8
-                            horizontalAlignment: Text.AlignRight
-                            text: "NOCH NICHT GEMESSEN"
-                            color: root.muted
-                            font.family: "DejaVu Sans Mono"
-                            font.pixelSize: 13
-                            font.bold: true
-                            elide: Text.ElideRight
-                        }
+                        quietBorder: root.quietBorder
+                        accent: root.neonGreen
+                        ink: root.ink
+                        muted: root.muted
+                        warning: root.warning
                     }
                     ClaudeUsage {
                         id: claudeUsage

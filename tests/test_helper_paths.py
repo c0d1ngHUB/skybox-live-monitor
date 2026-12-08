@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).parents[1]
 LOGIC = ROOT / 'contents/code/monitor_logic.js'
 SOURCES = []
-for component in ('main.qml', 'ClaudeUsage.qml', 'CodexUsage.qml'):
+for component in ('main.qml', 'ClaudeUsage.qml', 'CodexUsage.qml', 'HindsightQuality.qml'):
     source = (ROOT / 'contents/ui' / component).read_text()
     # CodexUsage appends its optional Hermes pool argument through helperArgs.
     args = re.search(r'property string helperArgs:\s*([^\n]+)', source)
@@ -26,11 +26,11 @@ for component in ('main.qml', 'ClaudeUsage.qml', 'CodexUsage.qml'):
 
 
 def test_all_helper_paths_are_covered():
-    assert len(SOURCES) == 10
+    assert len(SOURCES) == 11
     assert {row[1] for row in SOURCES} == {
         'disk_usage.py', 'hermes_max_think.py',
         'ai_services_status.py', 'gpu_telemetry.py', 'cpu_process_snapshot.py',
-        'network_interface.py', 'network_counters.sh', 'claude_usage.py', 'codex_usage.py', 'ollama_cloud_usage.py',
+        'network_interface.py', 'network_counters.sh', 'claude_usage.py', 'codex_usage.py', 'ollama_cloud_usage.py', 'hindsight_quality.py',
     }
 
 
@@ -48,6 +48,7 @@ const MonitorLogic=require({json.dumps(str(LOGIC))});
 const Qt={{resolvedUrl:()=>{json.dumps(helper.as_uri())}}};
 const root={{netIf:'eth0'}}, networkCountersSource={{generation:7}},health={{session:'123-456'}},requestId=1;
 const usage={{poolEntry:{json.dumps(folder if name == 'codex_usage.py' else '')},helperUrl:Qt.resolvedUrl()}};
+const row={{requestId}};
 const scriptPath={path_expression};
 const helperArgs={args_expression};
 const command={command_expression};
