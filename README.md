@@ -77,11 +77,21 @@ Memory figures use one unit family everywhere (GiB / MiB).
 - The Hindsight status card shows running and queued consolidation **jobs**, not
   fact counts. It polls the local operations API across all visible banks every
   15 seconds. An incomplete or failed poll shows **KEINE DATEN**, not zero jobs.
-- **HINDSIGHT QUALITÄT** shows **NOCH NICHT GEMESSEN** until a dedicated quality
-  benchmark is available. Reference coverage, merge rate and mean proof count
-  are processing statistics, not measures of factual quality. The standalone
-  `hindsight_observation_health.py` diagnostic remains available via CLI but is
-  no longer polled by this row. The separate job status is unchanged.
+- **HINDSIGHT QUALITÄT** has no automatic poll. **JETZT PRÜFEN** starts a fresh,
+  sequential, read-only Recall regression against local Hindsight (`hermes`,
+  loopback port 9177). It shows only the count of cases with all answer-key parts
+  in the top five API results; it does not grade source fidelity or final answers.
+  The tooltip records the most recent successful result, time, suite and API
+  version for the widget session. Failed checks are not scored. A per-user lock
+  prevents parallel checks, and the subprocess has a hard time limit. Provide a
+  private `hindsight-quality.json` under `$XDG_CONFIG_HOME/skybox-live-monitor/`
+  (default `~/.config/skybox-live-monitor/`) with a version and a list of cases,
+  e.g. `{"version":"test-v1","cases":[{"query":"Example question","parts":[["answer pattern"]]}]}`.
+  Each part is a list of case-insensitive regexes required in the same hit;
+  all parts must be present somewhere in the top five. Version the suite when
+  changing case keys. Keep real test cases and secrets out of the public repo.
+  The standalone `hindsight_observation_health.py` CLI and separate job-status
+  display are unaffected.
 - Manual **Qwen 3.8 start/stop button** in the KI-DIENSTE (AI services) header. It reads the
   real Qwen server unit (not the always-on gateway), treats a sleeping model as
   still ON, and calls the existing `~/.local/bin/qwen38-start` / `qwen38-stop`
