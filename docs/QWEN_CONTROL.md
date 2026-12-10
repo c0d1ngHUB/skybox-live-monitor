@@ -1,77 +1,109 @@
-# Manual Qwen 3.8 control
+# Manual Qwen 4 control
 
 The KI-DIENSTE (AI services) header contains one state-dependent start/stop button:
-`○ QWEN 3.8 STARTEN` (off), `● QWEN 3.8 STOPPEN` (running or sleeping), `◐ QWEN 3.8 STARTET …` /
-`◐ QWEN 3.8 STOPPT …` (switching, disabled), `▲ QWEN 3.8 FEHLER · …` (last action failed),
-`✕ QWEN 3.8 FEHLT` (backend not installed), `? QWEN 3.8 UNBEKANNT` (state unreadable, disabled).
+`○ QWEN 4 STARTEN` (off), `● QWEN 4 STOPPEN` (running or sleeping), `◐ QWEN 4 STARTET …` /
+`◐ QWEN 4 STOPPT …` (switching, disabled), `▲ QWEN 4 FEHLER · …` (last action failed),
+`✕ QWEN 4 FEHLT` (backend not installed), `? QWEN 4 UNBEKANNT` (state unreadable, disabled).
 The symbol is the same state vocabulary as the service rows.
 
 ## Runtime
 
 - `contents/ui/QwenControl.qml` owns the button and independent 3-second status polling.
-- `contents/code/qwen_control.py` reads `qwen38-ninfer.service` and invokes only `~/.local/bin/qwen38-start` / `qwen38-stop`.
-- A sleeping Qwen server is still ON: its session reservation is not released until the server is stopped.
-- Actions disable the button, use a per-user process lock and return verified service state. An active unit also requires a confirmed running NInfer container; Docker query failures produce UNKNOWN. Unique executable-source request IDs discard disconnected/stale completions before buffer mutation.
-- The priority gateway remains active when Qwen is OFF. Boot settings and model configuration are not modified.
-- Stopping interrupts Qwen requests and frees the Blackwell; nothing else is restored. Hindsight runs on Ollama Cloud, so neither `nimble-v3-serve` nor the older `ollama-nimble` (:11440) is started, checked or probed. The versioned `runtime/` scripts and the installed `~/.local/bin` copies match.
+- `contents/code/qwen_control.py` reads `qwen4-strata.service` and invokes only
+  `~/.local/bin/qwen4-start` / `qwen4-stop`.
+- The engine is Qwen 4 (Strata, Docker) on `http://127.0.0.1:11443`. A server whose model
+  is unloaded is still ON: `loaded: false` only means the idle-unload released the VRAM,
+  and the next request loads the model again.
+- States: `running` (unit active, container running, model loaded or unknown),
+  `sleeping` (unit active, container running, `/health` reports `loaded: false`),
+  `stopped` (unit inactive), `starting` / `stopping` (systemd transition), `failed`
+  (unit failed, or the unit is active while its container is not running), `unavailable`
+  (unit not installed), `unknown` (systemctl or Docker state unreadable). `sleeping`
+  counts as ON everywhere; Stop stays available in `sleeping` and in `failed`.
+- Actions disable the button, use a per-user process lock and return verified service
+  state. An active unit also requires a confirmed running `qwen4-strata` container;
+  Docker query failures produce UNKNOWN. Unique executable-source request IDs discard
+  disconnected/stale completions before buffer mutation.
+- Stopping interrupts Qwen requests and frees the Blackwell. It never stops other
+  holders of the GPU and never changes boot settings or model configuration. The
+  persistent `qwen38-gateway.service` is not touched: it stays active when Qwen 4 is OFF
+  and when it is ON.
 
-## Engine: NInfer Docker server (switch 2026-10-12)
+## Strata runtime (Qwen 4)
 
-The engine behind the button changed from llama.cpp to NInfer (Docker). The
-button, the gateway and the GPU handoff all observe the same contract as
-before: serving on `http://127.0.0.1:11437`, `/props.is_sleeping`, control via
-`qwen38-start` / `qwen38-stop`.
+- `~/.config/systemd/user/qwen4-strata.service` is a systemd user unit with
+  `Type=oneshot` + `RemainAfterExit=yes`, on-demand only (no boot autostart). `active`
+  (exited) means ON, `inactive` means OFF, `failed` means a failed start.
+- Its `ExecStart` is the wrapper `~/.local/bin/qwen4-strata`, which runs the Strata
+  image as container `qwen4-strata` on port `11443` with the `qwen4-strata-data`
+  volume, the API key file `/home/m3kky/.config/qwen4-strata/api_key` and the settings
+  family `qwen4-35b-a3b`, build `Balanced`, context 131072. `ExecStop` stops the
+  container and `ExecStopPost` removes it.
+- `qwen4-start` starts the unit and waits until `GET http://127.0.0.1:11443/health`
+  answers. Exit codes: `0` ready, `1` not ready or refused, `64` usage.
+- `qwen4-stop` stops the unit and verifies that the container is gone. Exit codes:
+  `0` settled, `64` usage, `75` unresolved cleanup.
+- Before starting, the wrapper requires at least 22000 MiB free VRAM on the RTX PRO
+  4000 Blackwell (`QWEN4_REQUIRED_FREE_MIB`). Below that it refuses, names the holder
+  from `nvidia-smi` and stops nothing. Qwen 3.8 (`qwen38`), the coder profile's
+  Inkling 2 engine and games share the same card, so none of them can run at the same
+  time as a loaded Qwen 4.
+- The model is unloaded after 600 s without requests (`idle-unload=600`). The server
+  and its container stay up; the next request reloads the model.
+- The helper reads only `model` and `loaded` from `/health`. The endpoint needs no
+  authentication and returns JSON such as
+  `{"status": "ok", "max_context": 131072, "model": "qwen4-35b-a3b-balanced",
+  "family": "qwen4", "images": false, "api_key": true, "image_generation": false,
+  "loaded": false, "service": "strata"}`. Reading `/health` neither loads the model
+  nor keeps it loaded.
+- A `loaded` value that is exactly the boolean `false` produces `sleeping` with the
+  tooltip `Qwen ist eingeschaltet und entladen (Leerlauf); die nächste Anfrage lädt
+  das Modell.` Any other value, including `0`, `"false"` or a missing field, keeps
+  `running`. If `/health` is unreachable while the unit and container are up, the
+  state stays `running` and the tooltip says `Qwen-Dienst ist aktiv; Modell-API noch
+  nicht erreichbar.`
 
-- `qwen38-ninfer.service` (systemd user unit, `Type=oneshot` +
-  `RemainAfterExit=yes`, **disabled at boot**, no autostart) starts
-  `~/.local/bin/qwen38-ninfer`, which runs the digest-pinned image
-  `ghcr.io/iamwavecut/ninfer-all@sha256:19b95534e0c54e6106f6931c757731294a1dce8bdc68e4c06132273d906fd24b`
-  with `docker run -d --rm --gpus "\"device=$GPU_UUID\""`, with
-  `~/models/ninfer` mounted read-only and the model cache in the `ninfer-cache`
-  volume. The wrapper resolves `GPU_UUID` from `QWEN_GPU_UUID`, falling back to
-  the installed Blackwell UUID (`GPU-2bc81341-8b1a-3a2e-679b-7a2bb75c6d9e`).
-  Set the same override for the `free-blackwell-for-qwen` gate when replacing
-  the card. Never substitute an enumeration index: indices change across boots.
-- Engine flags: 192k context (`--max-context 196608 --kv-capacity auto
-  --kv-headroom-mib 192`), `rk4v4` KV compression, `--spec dflash2`
-  speculation, vision (`--vision --vision-residency overlay`) and
-  `--model-suspend` (scheduled idle sleep with `/props.is_sleeping`).
-- `ExecStartPre=free-blackwell-for-qwen` (unchanged) frees the Blackwell
-  before the container starts. `ExecStop=docker stop --time 60` ends the
-  container together with the unit, and `--rm` removes it.
-- The `40-qwen-ready.conf` drop-ins of `hindsight-ollama` and `ollama-nimble`
-  plus `qwen38-gateway.service` order `After=qwen38-ninfer.service`.
-- The llama.cpp wrapper and unit are archived as `*.bak-ninfer-switch-*`;
-  `qwen38-llama-server.service` remains resolvable as a symlink alias to the
-  new unit, so anything that only knows the old unit name keeps working.
+## Pinned model
 
-### Failure recovery (2026-10-12)
+The button controls exactly one build: family `qwen4-35b-a3b`, build `Balanced`, served
+model ID `qwen4-35b-a3b-balanced` (label `Qwen 4 35B A3B · Strata Balanced`). The
+wrapper `~/.local/bin/qwen4-strata` pins family and build through
+`QWEN4_FAMILY` / `QWEN4_MODEL`.
 
-The detached container can exit while the oneshot unit remains `active/exited`.
-The status helper therefore checks the exact `qwen38-ninfer` container through
-`docker container ls` before displaying ON. Sleeping still means ON; an
-unreadable Docker state is UNKNOWN. The Plasma user needs access to the same
-Docker daemon used by the start wrapper.
+- **Where it is enforced:** `PINNED_MODEL_ID` / `PINNED_MODEL_LABEL` in
+  `qwen_control.py` mirror the wrapper settings.
+- **What the button shows:** every tooltip names the model
+  (`Modell: Qwen 4 35B A3B · Strata Balanced (qwen4-35b-a3b-balanced)`). While the
+  engine is up, the helper compares `/health.model` with the pin and appends
+  `✓ bestätigt`; a different non-empty string replaces the line with
+  `⚠ Abweichung: Engine meldet <served>, festgelegt ist <ID>`. A mismatch never
+  changes the state, so the button can still stop whatever is running; a missing,
+  empty or non-string `model` stays silent (unknown is not drift), and so does an
+  unreachable API.
+- **Changing the model later** means updating the wrapper's family/build, the
+  `PINNED_MODEL_*` constants and this section together.
 
-The NInfer wrapper removes its container when startup fails or receives a
-termination signal. `ExecStopPost=docker rm -f qwen38-ninfer` also cleans up a
-failed or forcibly interrupted `ExecStart`, for which systemd skips `ExecStop`.
-The start script resets a confirmed stale active unit before retrying; a failed
-Docker query aborts the action instead of treating the container as absent.
-The changed start/stop scripts are versioned at `runtime/qwen38-start` and
-`runtime/qwen38-stop`; the engine wrapper, GPU-release gate and user unit remain
-local runtime dependencies. Tests execute the versioned start/stop scripts with
-fake service boundaries, so their recovery contract is also covered in CI.
-Engine-wrapper/unit tests use local copies with fake Docker and a transient
-systemd unit; they do not load the production model.
+## Failure recovery
+
+The detached container can exit while the oneshot unit remains `active/exited`. The
+status helper therefore checks the exact `qwen4-strata` container through
+`docker container ls` before displaying ON. An unloaded model still means ON; an
+unreadable Docker state is UNKNOWN. The Plasma user needs access to the same Docker
+daemon used by the start wrapper.
+
+The wrapper removes a leftover container before every start and fails fast when the
+container exits during startup. `ExecStopPost=docker rm -f qwen4-strata` also cleans
+up a failed or forcibly interrupted `ExecStart`, for which systemd skips `ExecStop`.
+The start script resets an active unit whose container is not reported running
+before retrying; the status helper treats an unreadable Docker state as UNKNOWN
+instead of absent.
 
 ### Whole-start rollback and controller timeouts
 
-If a new Qwen engine start, readiness check or gateway start fails, the start
-script performs a blocking engine stop and verifies that the container has
-disappeared. There is no local Hindsight backend to restore. Retrying an
-already-running Qwen session does not stop that existing session on a
-gateway-only error. Cleanup failures remain visible (exit 75).
+If a start or readiness check fails, `qwen4-start` stops the unit and verifies that
+the container has disappeared before returning `1`. There is no local Hindsight
+backend to restore. Exit 75 is reserved for `qwen4-stop`'s unresolved cleanup; the
+start script itself does not use it.
 
 The controller owns an isolated process group for each action. On timeout it
 terminates the group, runs the existing stop handoff under the same user lock,
@@ -79,66 +111,52 @@ and verifies unit/job/container state before permitting another action. A
 durable recovery marker prevents a later helper instance from bypassing
 unfinished cleanup; status polling only reads that marker. A retry first
 reconciles the previous action before dispatching the requested operation.
-Recovery always runs plain `qwen38-stop`; a `restore_hindsight` field left in a
-marker by an older version is ignored, and `qwen38-stop` rejects arguments
-(exit 64). The stop script prints the gateway state and warns when it is not
-active, but does not fail on it, so recovery after a start that never reached
-the gateway is not locked. Start/stop scripts reserve exit 75 for an unresolved cleanup; the controller retains its
-barrier for that result even when the script returned before the timeout.
+Recovery always runs plain `qwen4-stop`; a `restore_hindsight` field left in a
+marker by an older version is ignored, and `qwen4-stop` rejects arguments
+(exit 64). `qwen4-stop` prints the resulting unit state and does not touch the
+gateway, so recovery after a start that never reached the gateway is not locked.
+`qwen4-stop` reserves exit 75 for an unresolved cleanup; the controller retains
+its barrier for that result even when the script returned before the timeout.
 
 If a controller itself is forcibly terminated before it can prove that its
 process group ended, the marker deliberately refuses automatic recovery. In
 that case the tooltip requests manual recovery: verify the old control
-processes are gone, settle the Qwen unit and its pending jobs, confirm container
-absence, then remove
+processes are gone, settle `qwen4-strata.service` and its pending jobs, confirm
+container absence, then remove
 `$XDG_RUNTIME_DIR/skybox-qwen-control.recovery.json` (fallback:
 `~/.cache/skybox-live-monitor/skybox-qwen-control.recovery.json`). Never remove
 that marker merely to bypass an unresolved operation.
 
-Deploy start/stop scripts along with the widget after backing up their installed
-versions:
+The button consumes the installed `~/.local/bin/qwen4-start` / `qwen4-stop`
+scripts and the installed `qwen4-strata.service`; this repository does not
+version a Qwen 4 copy under `runtime/`. Back up the installed scripts before
+replacing them. Changing or re-installing them does not start a model or change
+boot settings.
 
-```bash
-install -d "$HOME/.local/bin"
-install -m 0755 runtime/qwen38-start runtime/qwen38-stop "$HOME/.local/bin/"
-```
+## Qwen 3.8 (legacy)
 
-These scripts use the existing units and engine; deploying them does not start a
-model or change boot settings.
+Qwen 3.8 remains installed but dormant; the button no longer reads, starts or stops
+it. The former manual path drove `qwen38-ninfer.service` (`Type=oneshot` +
+`RemainAfterExit=yes`, disabled at boot), which ran the NInfer Docker server
+`qwen38-ninfer` on `http://127.0.0.1:11437`. Its `/props.is_sleeping == true` meant
+ON because the reserved session still existed, and a suspended engine had released
+about 23 GiB. Control went through `~/.local/bin/qwen38-start` / `qwen38-stop`; the
+changed scripts are versioned at `runtime/qwen38-start` and `runtime/qwen38-stop`.
+The wrapper `~/.local/bin/qwen38-ninfer` (`MODEL=`) and the unit's
+`ConditionPathExists=` pinned the single artifact
+`Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-DFlash2-ninfer-v3.ninfer`
+(model ID `qwen3.8-27b`, label `HauhauCS Aggressive · NInfer v3`), and the helper
+compared `/props.model_path` with that pin.
 
-## Pinned model (2026-11-03)
+The failure-recovery rules of that engine still hold for its scripts: the wrapper
+removes its container when startup fails or receives a termination signal,
+`ExecStopPost=docker rm -f qwen38-ninfer` cleans up a failed `ExecStart`, and the
+start script resets a confirmed stale active unit before retrying. `qwen38-stop`
+prints the gateway state, warns when it is not active, and reserves exit 75 for an
+unresolved cleanup. The versioned Qwen 3.8 runtime scripts are still covered by the
+repo tests, but no widget path invokes them any more.
 
-The button controls exactly one build:
-`~/models/ninfer/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-DFlash2-ninfer-v3.ninfer`
-(NInfer DFlash2, sha256 `cc96e6b0ecc3644a878c4045d4ee73dce217f22fe8e3e6d52ee11c2ddd225ffe`,
-model id `qwen3.8-27b`). Every other Qwen 3.8 variant (the GGUF builds under
-`~/models/qwen3.8-27b-*` and the Ollama copy `qwen3.8-27b-nvfp4-mtp-mid-high`)
-was deleted from disk on the same day, so the unit, its wrapper and the Hermes
-provider `local-11435` can only ever load this file. There is no llama.cpp
-fallback any more: a rollback means downloading weights again.
-
-- **Where it is enforced:** `MODEL=` in `~/.local/bin/qwen38-ninfer` and the
-  matching `ConditionPathExists=` of `qwen38-ninfer.service`. `qwen_control.py`
-  repeats the file name as `PINNED_MODEL_FILE`.
-- **What the button shows:** every tooltip names the model
-  (`Modell: HauhauCS Aggressive · NInfer v3 (qwen3.8-27b)`). While the engine is
-  up, the helper compares `/props.model_path` with the pin and appends
-  `✓ bestätigt`, or replaces the line with `⚠ Abweichung: …` when a different
-  file is loaded. A mismatch never changes the state, so the button can still
-  stop whatever is running; a missing `model_path` is silent (unknown is not drift).
-- **Changing the model later** means updating the wrapper, the unit condition,
-  `PINNED_MODEL_*` in `qwen_control.py` and this section together.
-
-## Former stop-script readiness fix (historical)
-
-The stop script once probed the local Nimble backend over HTTP and needed
-bounded connection-refused retries for a `Type=simple` bind race. With
-Hindsight on Ollama Cloud the stop script no longer makes any HTTP probe, so
-that retry and `tests/test_qwen_stop_readiness.py` were removed (2026-11-16).
-`tests/test_qwen_stop_no_nimble.py` now asserts that the stop path neither
-touches a Nimble unit nor calls `curl`.
-
-## Verified delivery (button, 2026-10-10)
+## Verified delivery (button, 2026-10-10, historical)
 
 - 205 pytest cases passed without skips on the deployment host; the suite includes a no-Nimble start/check/probe regression.
 - A real updated-button cycle verified that Nimble stayed inactive and its `ActiveEnterTimestamp` did not change.

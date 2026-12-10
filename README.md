@@ -99,14 +99,14 @@ Memory figures use one unit family everywhere (GiB / MiB).
   values stay visible. Test questions never belong in this file or the repo.
   The standalone `hindsight_observation_health.py` CLI and separate job-status
   display are unaffected.
-- Manual **Qwen 3.8 start/stop button** in the KI-DIENSTE (AI services) header. It reads the
-  real Qwen server unit (not the always-on gateway), treats a sleeping model as
-  still ON, and calls the existing `~/.local/bin/qwen38-start` / `qwen38-stop`
-  scripts for the Blackwell GPU handoff. The button is disabled while switching
-  or when status is unknown; failures are visible on the button and explained
-  in its tooltip. Stopping interrupts Qwen requests and frees the GPU; Hindsight
-  runs on Ollama Cloud, so no local backend is restored, started or probed.
-  Boot settings and gateway configuration are not changed.
+- Manual **Qwen 4 start/stop button** in the KI-DIENSTE (AI services) header. It reads the
+  real Qwen 4 Strata unit `qwen4-strata.service` (not the always-on gateway), treats a
+  server with an unloaded model (`/health` `loaded: false`) as still ON, and calls the
+  existing `~/.local/bin/qwen4-start` / `qwen4-stop` scripts for the Blackwell GPU
+  handoff. The button is disabled while switching or when status is unknown; failures
+  are visible on the button and explained in its tooltip. Stopping interrupts Qwen
+  requests and frees the GPU; the persistent gateway and every other GPU holder stay
+  untouched, and no boot setting is changed.
 - Gateway query failures appear as UNKNOWN; OFFLINE requires a confirmed inactive
   or failed gateway state.
 - No analytics uploads; local system probes and Hindsight HTTP health queries
