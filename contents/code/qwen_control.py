@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Read Qwen's real unit state or invoke its existing GPU-handoff scripts.
+"""Read Qwen 4's real unit state or invoke its existing GPU-handoff scripts.
 
-Status is read-only. Start/stop never bypass the user's qwen38-start/qwen38-stop
+Status is read-only. Start/stop never bypass the user's qwen4-start/qwen4-stop
 scripts, never change boot settings and never stop the persistent gateway.
 """
 from __future__ import annotations
@@ -26,43 +26,41 @@ TERMINATE_GRACE = 2.0
 KILL_GRACE = 2.0
 LOCAL_OPENER = build_opener(ProxyHandler({}))
 
-# The one Qwen 3.8 build behind this button. Decision 2026-11-03: every other
-# variant was deleted from disk. qwen38-ninfer.service (ConditionPathExists) and
-# its wrapper (MODEL=) pin the same file; the engine's /props reports what it
-# really loaded, so drift becomes visible in the tooltip.
-PINNED_MODEL_FILE = "Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-DFlash2-ninfer-v3.ninfer"
-PINNED_MODEL_ID = "qwen3.8-27b"
-PINNED_MODEL_LABEL = "HauhauCS Aggressive · NInfer v3"
+# The one Qwen 4 build behind this button. The wrapper ~/.local/bin/qwen4-strata
+# pins family qwen4-35b-a3b and build Balanced; qwen4-strata.service starts that
+# wrapper. The engine's /health reports the served model ID, so drift becomes
+# visible in the tooltip.
+PINNED_MODEL_ID = "qwen4-35b-a3b-balanced"
+PINNED_MODEL_LABEL = "Qwen 4 35B A3B · Strata Balanced"
 
 
 class ScriptLaunchError(OSError):
     """Popen failed before an executable operation could begin."""
 
 
-def fetch_props() -> dict | None:
-    """/props does not wake the model; a sleeping server still counts as ON."""
+def fetch_health() -> dict | None:
+    """/health neither wakes the model nor keeps it alive; unloaded is still ON."""
     try:
-        with LOCAL_OPENER.open("http://127.0.0.1:11437/props", timeout=PROBE_TIMEOUT) as response:
+        with LOCAL_OPENER.open("http://127.0.0.1:11443/health", timeout=PROBE_TIMEOUT) as response:
             payload = json.loads(response.read().decode("utf-8"))
         return payload if isinstance(payload, dict) else None
     except (URLError, HTTPException, OSError, ValueError):
         return None
 
 
-def pinned_model_note(props: dict | None) -> str:
+def pinned_model_note(health: dict | None) -> str:
     """Tooltip line naming the pinned build, cross-checked against a live engine.
 
-    /props.model_path is what the engine really loaded. Only a present and
-    different path counts as drift; an absent field or an unreachable API proves
+    /health.model is the model ID the server serves. Only a present and
+    different ID counts as drift; an absent field or an unreachable API proves
     nothing, so it stays silent instead of guessing.
     """
     line = f"Modell: {PINNED_MODEL_LABEL} ({PINNED_MODEL_ID})"
-    path = props.get("model_path") if isinstance(props, dict) else None
-    if isinstance(path, str) and path:
-        loaded = Path(path).name
-        if loaded == PINNED_MODEL_FILE:
+    served = health.get("model") if isinstance(health, dict) else None
+    if isinstance(served, str) and served:
+        if served == PINNED_MODEL_ID:
             return f"{line} ✓ bestätigt"
-        return f"⚠ Abweichung: Engine hat {loaded} geladen, festgelegt ist {PINNED_MODEL_FILE}"
+        return f"⚠ Abweichung: Engine meldet {served}, festgelegt ist {PINNED_MODEL_ID}"
     return line
 
 
@@ -70,7 +68,7 @@ def container_state() -> str | None:
     """An empty successful list means absent; query failures remain unknown."""
     try:
         result = subprocess.run(
-            ["docker", "container", "ls", "--all", "--filter", "name=^/qwen38-ninfer$",
+            ["docker", "container", "ls", "--all", "--filter", "name=^/qwen4-strata$",
              "--format", "{{.State}}"],
             capture_output=True, text=True, timeout=PROBE_TIMEOUT, check=False,
         )
@@ -93,7 +91,7 @@ def qwen_status() -> dict:
         return {"state": "failed", "detail": "Qwen-Wiederherstellung erforderlich; tatsächlicher Modellzustand nicht bestätigt. Erneut versuchen."}
     try:
         result = subprocess.run(
-            ["systemctl", "--user", "show", "qwen38-ninfer.service",
+            ["systemctl", "--user", "show", "qwen4-strata.service",
              "--property=LoadState,ActiveState,SubState"],
             capture_output=True, text=True, timeout=PROBE_TIMEOUT, check=False,
         )
@@ -101,7 +99,7 @@ def qwen_status() -> dict:
         return {"state": "unknown", "detail": "Qwen-Dienstzustand nicht lesbar."}
     props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     if props.get("LoadState") == "not-found":
-        return {"state": "unavailable", "detail": "qwen38-ninfer.service ist nicht installiert."}
+        return {"state": "unavailable", "detail": "qwen4-strata.service ist nicht installiert."}
     if result.returncode != 0 or props.get("LoadState") != "loaded":
         return {"state": "unknown", "detail": "Qwen-Dienstzustand nicht lesbar."}
     state = {
@@ -121,11 +119,12 @@ def qwen_status() -> dict:
             return {"state": "unknown", "detail": "Qwen-Containerzustand nicht lesbar."}
         if engine != "running":
             return {"state": "failed", "detail": "Qwen-Container läuft nicht; Start erneut versuchen."}
-        model = fetch_props()
-        if model is not None and model.get("is_sleeping") is True:
-            state, detail = "sleeping", "Qwen ist eingeschaltet und schläft; die Sitzung bleibt reserviert."
-        elif model is None:
+        model = fetch_health()
+        if model is None:
             detail = "Qwen-Dienst ist aktiv; Modell-API noch nicht erreichbar."
+        elif model.get("loaded") is False:
+            state = "sleeping"
+            detail = "Qwen ist eingeschaltet und entladen (Leerlauf); die nächste Anfrage lädt das Modell."
     return {"state": state, "detail": f"{detail}\n{pinned_model_note(model)}"}
 
 
@@ -133,7 +132,7 @@ def handoff_settled() -> bool:
     """A stop must finish its unit job and leave no live model container."""
     try:
         result = subprocess.run(
-            ["systemctl", "--user", "show", "qwen38-ninfer.service",
+            ["systemctl", "--user", "show", "qwen4-strata.service",
              "--property=LoadState,ActiveState,Job"],
             capture_output=True, text=True, timeout=PROBE_TIMEOUT, check=False,
         )
@@ -244,7 +243,7 @@ def run_action(action: str) -> dict:
 
     if action not in {"start", "stop"}:
         return outcome(False, "Unbekannte Qwen-Aktion.")
-    script = Path.home() / ".local/bin" / f"qwen38-{action}"
+    script = Path.home() / ".local/bin" / f"qwen4-{action}"
     if not script.is_file() or not os.access(script, os.X_OK):
         return outcome(False, f"Start/Stop-Skript fehlt oder ist nicht ausführbar: {script.name}")
     barrier = recovery_barrier()
@@ -256,7 +255,7 @@ def run_action(action: str) -> dict:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return outcome(False, "Eine andere Qwen-Umschaltung läuft bereits.")
-            stop_script = script.with_name("qwen38-stop")
+            stop_script = script.with_name("qwen4-stop")
 
             def recovery_error(message: str) -> dict:
                 return {"state": "unknown", "detail": "Qwen-Wiederherstellung erforderlich.",
@@ -285,7 +284,7 @@ def run_action(action: str) -> dict:
             barrier.unlink()
             if result.returncode != 0:
                 detail = (result.stderr or result.stdout or "Keine weiteren Angaben.").strip()[-1600:]
-                return outcome(False, f"qwen38-{action} fehlgeschlagen (Exit-Code {result.returncode}): {detail}")
+                return outcome(False, f"qwen4-{action} fehlgeschlagen (Exit-Code {result.returncode}): {detail}")
             current = outcome(True)
             expected = {"running", "sleeping"} if action == "start" else {"stopped"}
             if current["state"] not in expected:

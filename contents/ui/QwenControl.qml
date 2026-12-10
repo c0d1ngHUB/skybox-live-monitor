@@ -122,7 +122,7 @@ Item {
             else if (control.qwenState === "unavailable") word = "fehlt"
             else if (control.qwenState === "unknown") word = "unbekannt"
             else word = (control.errorMessage.length ? "Fehler · " : "") + (control.modelOn ? "stoppen" : "starten")
-            return control.stateSymbol + " QWEN 3.8 " + word.toUpperCase()
+            return control.stateSymbol + " QWEN 4 " + word.toUpperCase()
         }
         onClicked: control.toggleQwen()
         // Status-row form (radius 9, 1-px border) and the board's monospace

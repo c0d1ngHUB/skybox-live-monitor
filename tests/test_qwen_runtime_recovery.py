@@ -30,7 +30,7 @@ from pathlib import Path
 p=Path({str(state)!r});s=json.loads(p.read_text());args=sys.argv[1:]
 verb=next((a for a in args if a in ('is-active','start','stop','status','show')),None)
 unit=next((a for a in args if a.endswith('.service')),'')
-key={{'qwen38-ninfer.service':'engine','qwen38-gateway.service':'gateway'}}.get(unit)
+key={{'qwen38-ninfer.service':'engine','qwen38-gateway.service':'gateway','qwen4-strata.service':'engine'}}.get(unit)
 s['calls'].append([verb,unit]);rc=0
 if verb=='is-active':
  value=s.get(key,'unknown')
@@ -69,8 +69,11 @@ if s['engine']=='active' or s['failure']=='container':print('running')
     docker.chmod(0o755)
     if controller_timeout is not None:
         home=tmp_path/'home';scripts=home/'.local/bin';scripts.mkdir(parents=True)
-        for name in ('qwen38-start','qwen38-stop'):
-            p=scripts/name;p.write_text(runtime_script(name).read_text());p.chmod(0o755)
+        # The controller dispatches qwen4-*; the versioned Qwen 3.8 runtime
+        # scripts still provide the behaviour under test.
+        for source in ('qwen38-start','qwen38-stop'):
+            p=scripts/source.replace('qwen38-','qwen4-')
+            p.write_text(runtime_script(source).read_text());p.chmod(0o755)
         monkeypatch.setenv('HOME',str(home))
         monkeypatch.setenv('XDG_RUNTIME_DIR',str(tmp_path/'runtime'))
         monkeypatch.setenv('PATH',str(bindir)+os.pathsep+os.environ['PATH'])
@@ -86,7 +89,7 @@ if s['engine']=='active' or s['failure']=='container':print('running')
 
 def no_local_backend_touched(calls):
     """Hindsight runs on Ollama Cloud: only the Qwen engine and gateway exist."""
-    return all(unit in ('', 'qwen38-ninfer.service', 'qwen38-gateway.service') for _verb, unit in calls)
+    return all(unit in ('', 'qwen38-ninfer.service', 'qwen38-gateway.service', 'qwen4-strata.service') for _verb, unit in calls)
 
 
 def load_controller(timeout):

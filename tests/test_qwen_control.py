@@ -22,10 +22,10 @@ def load_helper():
     return module
 
 
-@pytest.mark.parametrize("load,active,props,want", [
+@pytest.mark.parametrize("load,active,health,want", [
     ("loaded", "inactive", None, "stopped"),
-    ("loaded", "active", {"is_sleeping": False}, "running"),
-    ("loaded", "active", {"is_sleeping": True}, "sleeping"),
+    ("loaded", "active", {"loaded": False}, "sleeping"),
+    ("loaded", "active", {"loaded": True}, "running"),
     ("loaded", "active", None, "running"),
     ("loaded", "activating", None, "starting"),
     ("loaded", "deactivating", None, "stopping"),
@@ -33,18 +33,18 @@ def load_helper():
     ("not-found", "inactive", None, "unavailable"),
     ("loaded", "unexpected", None, "unknown"),
 ])
-def test_status_uses_qwen_server_not_the_persistent_gateway(monkeypatch, load, active, props, want):
+def test_status_uses_qwen4_server_not_the_persistent_gateway(monkeypatch, load, active, health, want):
     helper = load_helper()
 
     def capture(command, **kwargs):
-        assert "qwen38-ninfer.service" in command
+        assert "qwen4-strata.service" in command
         assert "qwen38-gateway.service" not in command
         return subprocess.CompletedProcess(command, 0,
             f"LoadState={load}\nActiveState={active}\nSubState=dead\n", "")
 
     monkeypatch.setattr(helper.subprocess, "run", capture)
     monkeypatch.setattr(helper, "container_state", lambda: "running")
-    monkeypatch.setattr(helper, "fetch_props", lambda: props)
+    monkeypatch.setattr(helper, "fetch_health", lambda: health)
     assert helper.qwen_status()["state"] == want
 
 
@@ -55,59 +55,92 @@ def test_status_failure_is_unknown_not_stopped(monkeypatch):
     assert helper.qwen_status()["state"] == "unknown"
 
 
-PINNED_FILE = "Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-DFlash2-ninfer-v3.ninfer"
-PINNED_LABEL = "HauhauCS Aggressive · NInfer v3"
+PINNED_ID = "qwen4-35b-a3b-balanced"
+PINNED_LABEL = "Qwen 4 35B A3B · Strata Balanced"
 
 
-def pinned_status(monkeypatch, active, props):
+def pinned_status(monkeypatch, active, health):
     """qwen_status() with the unit, Docker and engine boundaries faked."""
     helper = load_helper()
     monkeypatch.setattr(helper.subprocess, "run", lambda command, **kw: subprocess.CompletedProcess(
-        command, 0, f"LoadState=loaded\nActiveState={active}\nSubState=dead\n", ""))
+        command, 0, f"LoadState=loaded\nActiveState={active}\nSubState=exited\n", ""))
     monkeypatch.setattr(helper, "container_state", lambda: "running")
-    monkeypatch.setattr(helper, "fetch_props", lambda: props)
+    monkeypatch.setattr(helper, "fetch_health", lambda: health)
     return helper.qwen_status()
 
 
-def test_the_pin_is_the_single_ninfer_v3_artifact():
+def test_the_pin_is_the_strata_balanced_build():
     helper = load_helper()
-    assert helper.PINNED_MODEL_FILE == PINNED_FILE
-    assert helper.PINNED_MODEL_ID == "qwen3.8-27b"
+    assert helper.PINNED_MODEL_ID == PINNED_ID
     assert helper.PINNED_MODEL_LABEL == PINNED_LABEL
+    assert not hasattr(helper, "PINNED_MODEL_FILE")
 
 
 @pytest.mark.parametrize("active,want", [("inactive", "stopped"), ("active", "running"), ("failed", "failed")])
 def test_tooltip_names_the_pinned_model_without_an_engine_to_confirm_it(monkeypatch, active, want):
     status = pinned_status(monkeypatch, active, None)
     assert status["state"] == want
-    assert f"Modell: {PINNED_LABEL} (qwen3.8-27b)" in status["detail"]
+    assert f"Modell: {PINNED_LABEL} ({PINNED_ID})" in status["detail"]
     assert "bestätigt" not in status["detail"] and "Abweichung" not in status["detail"]
 
 
-@pytest.mark.parametrize("is_sleeping,want", [(False, "running"), (True, "sleeping")])
-def test_engine_reporting_the_pinned_file_is_confirmed(monkeypatch, is_sleeping, want):
-    props = {"is_sleeping": is_sleeping, "model_path": f"/models/{PINNED_FILE}"}
-    status = pinned_status(monkeypatch, "active", props)
+@pytest.mark.parametrize("loaded,want", [(True, "running"), (False, "sleeping")])
+def test_engine_reporting_the_pinned_id_is_confirmed(monkeypatch, loaded, want):
+    health = {"loaded": loaded, "model": PINNED_ID}
+    status = pinned_status(monkeypatch, "active", health)
     assert status["state"] == want
-    assert f"Modell: {PINNED_LABEL} (qwen3.8-27b) ✓ bestätigt" in status["detail"]
+    assert f"Modell: {PINNED_LABEL} ({PINNED_ID}) ✓ bestätigt" in status["detail"]
     assert "Abweichung" not in status["detail"]
 
 
-def test_a_different_loaded_file_is_flagged_but_the_button_can_still_stop_it(monkeypatch):
-    props = {"is_sleeping": False, "model_path": "/models/Other-Qwen.gguf"}
-    status = pinned_status(monkeypatch, "active", props)
+def test_a_different_served_model_is_flagged_but_the_button_can_still_stop_it(monkeypatch):
+    health = {"loaded": True, "model": "qwen4-35b-a3b-fast"}
+    status = pinned_status(monkeypatch, "active", health)
     assert status["state"] == "running"  # state untouched: Stop must stay available
     assert "Abweichung" in status["detail"]
-    assert "Other-Qwen.gguf" in status["detail"] and PINNED_FILE in status["detail"]
+    assert "qwen4-35b-a3b-fast" in status["detail"] and PINNED_ID in status["detail"]
     assert "bestätigt" not in status["detail"]
 
 
-@pytest.mark.parametrize("props", [None, {}, {"is_sleeping": False}, {"model_path": ""},
-                                   {"model_path": 7}, {"model_path": None}])
-def test_missing_or_unreadable_model_path_is_unknown_not_drift(monkeypatch, props):
-    status = pinned_status(monkeypatch, "active", props)
+@pytest.mark.parametrize("health", [None, {}, {"model": ""}, {"model": 7}, {"model": None}])
+def test_missing_or_non_string_served_model_is_unknown_not_drift(monkeypatch, health):
+    status = pinned_status(monkeypatch, "active", health)
     assert "Abweichung" not in status["detail"] and "bestätigt" not in status["detail"]
     assert PINNED_LABEL in status["detail"]
+
+
+@pytest.mark.parametrize("health,want", [
+    (None, "running"),
+    ({}, "running"),
+    ({"loaded": False}, "sleeping"),
+    ({"loaded": True}, "running"),
+    ({"loaded": "false"}, "running"),
+    ({"loaded": 0}, "running"),
+    ({"loaded": None}, "running"),
+])
+def test_only_the_exact_boolean_false_marks_a_running_server_as_sleeping(monkeypatch, health, want):
+    assert pinned_status(monkeypatch, "active", health)["state"] == want
+
+
+def test_unloaded_model_is_sleeping_with_an_idle_note(monkeypatch):
+    status = pinned_status(monkeypatch, "active", {"loaded": False})
+    assert status["state"] == "sleeping"
+    assert "Qwen ist eingeschaltet und entladen (Leerlauf); die nächste Anfrage lädt das Modell." in status["detail"]
+
+
+def test_unreachable_health_api_keeps_running_with_a_probe_note(monkeypatch):
+    status = pinned_status(monkeypatch, "active", None)
+    assert status["state"] == "running"
+    assert "Qwen-Dienst ist aktiv; Modell-API noch nicht erreichbar." in status["detail"]
+
+
+def test_the_button_no_longer_targets_qwen38():
+    forbidden = ("qwen38-ninfer", "qwen38-start", "qwen38-stop", "11437", "/props", "Qwen 3.8", "QWEN 3.8")
+    for relative in ("contents/code/qwen_control.py", "contents/ui/QwenControl.qml"):
+        text = (REPO / relative).read_text()
+        for stale in forbidden:
+            assert stale not in text, f"{relative} still contains {stale!r}"
+    assert "QWEN 4" in (REPO / "contents/ui/QwenControl.qml").read_text()
 
 
 @pytest.fixture
@@ -130,7 +163,7 @@ def scripts(tmp_path, monkeypatch):
     calls = tmp_path / "calls"
     state.write_text("stopped")
     for action, target in [("start", "running"), ("stop", "stopped")]:
-        script = directory / f"qwen38-{action}"
+        script = directory / f"qwen4-{action}"
         script.write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
                           f"with Path({str(calls)!r}).open('a') as stream: stream.write({action!r}+'\\n')\n"
                           f"Path({str(state)!r}).write_text({target!r})\n")
@@ -153,7 +186,7 @@ def test_actions_execute_existing_handoff_script_and_read_back_real_result(scrip
 
 def test_failed_script_is_reported_even_if_server_changed_state(scripts, monkeypatch):
     directory, state, calls = scripts
-    script = directory / "qwen38-start"
+    script = directory / "qwen4-start"
     script.write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
                       f"Path({str(state)!r}).write_text('running')\n"
                       "import sys\nsys.stderr.write('gateway did not start\\n')\nsys.exit(7)\n")
@@ -163,6 +196,7 @@ def test_failed_script_is_reported_even_if_server_changed_state(scripts, monkeyp
     assert result["ok"] is False
     assert result["state"] == "running"
     assert "7" in result["error"]
+    assert "qwen4-start" in result["error"]
     assert "gateway did not start" in result["error"]
 
 
@@ -175,18 +209,18 @@ def test_successful_script_without_expected_service_state_is_not_success(scripts
 
 def test_missing_script_is_a_visible_error(scripts, monkeypatch):
     directory, state, calls = scripts
-    (directory / "qwen38-start").unlink()
+    (directory / "qwen4-start").unlink()
     helper = load_helper()
     monkeypatch.setattr(helper, "qwen_status", lambda: {"state": "stopped", "detail": ""})
     result = helper.run_action("start")
     assert result["ok"] is False
-    assert "qwen38-start" in result["error"]
+    assert "qwen4-start" in result["error"]
     assert not calls.exists()
 
 
 def test_timeout_is_reported_without_claiming_qwen_is_off(scripts, monkeypatch):
     directory, state, calls = scripts
-    (directory / "qwen38-stop").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(2)\n")
+    (directory / "qwen4-stop").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(2)\n")
     helper = timed_helper(scripts, monkeypatch)
     monkeypatch.setattr(helper, "qwen_status", lambda: {"state": "running", "detail": ""})
     result = helper.run_action("stop")
@@ -247,7 +281,7 @@ def timed_helper(scripts, monkeypatch):
 
 def test_explicit_unsettled_cleanup_preserves_barrier_and_blocks_next_dispatch(scripts, monkeypatch):
     directory,state,calls=scripts
-    (directory/'qwen38-stop').write_text(f'#!{sys.executable}\nimport sys\nsys.stderr.write("container still present\\n");sys.exit(75)\n')
+    (directory/'qwen4-stop').write_text(f'#!{sys.executable}\nimport sys\nsys.stderr.write("container still present\\n");sys.exit(75)\n')
     helper=timed_helper(scripts,monkeypatch)
     first=helper.run_action('stop')
     assert first['state']=='unknown'
@@ -260,7 +294,7 @@ def test_explicit_unsettled_cleanup_preserves_barrier_and_blocks_next_dispatch(s
 def test_ordinary_existing_session_error_does_not_schedule_cancellation(scripts, monkeypatch):
     directory,state,calls=scripts
     state.write_text('running')
-    (directory/'qwen38-start').write_text(f'#!{sys.executable}\nimport sys\nsys.exit(7)\n')
+    (directory/'qwen4-start').write_text(f'#!{sys.executable}\nimport sys\nsys.exit(7)\n')
     helper=timed_helper(scripts,monkeypatch)
     result=helper.run_action('start')
     assert result['ok'] is False and result['state']=='running'
@@ -288,7 +322,7 @@ def test_timed_out_descendant_cannot_finish_after_next_operation(scripts, monkey
     child = ("import signal,time; from pathlib import Path; "
              "signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(.8); "
              f"Path({str(late)!r}).write_text('old start finished')")
-    (directory / "qwen38-start").write_text(
+    (directory / "qwen4-start").write_text(
         f"#!{sys.executable}\nimport subprocess,time,sys\n"
         f"subprocess.Popen([sys.executable, '-c', {child!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
         "time.sleep(2)\n")
@@ -308,8 +342,8 @@ def test_timeout_reconciliation_keeps_lock_until_stop_finishes(scripts, monkeypa
     import time
     directory, state, calls = scripts
     entered = tmp_path / "recovery-entered"
-    (directory / "qwen38-start").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(2)\n")
-    (directory / "qwen38-stop").write_text(
+    (directory / "qwen4-start").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(2)\n")
+    (directory / "qwen4-stop").write_text(
         f"#!{sys.executable}\nimport time\nfrom pathlib import Path\n"
         f"Path({str(entered)!r}).touch()\ntime.sleep(.3)\n"
         f"Path({str(state)!r}).write_text('stopped')\n")
@@ -331,8 +365,8 @@ def test_failed_cleanup_persists_barrier_and_blocks_next_start_until_reconciled(
     """Lock release after uncertain systemd cleanup must not permit another start."""
     import os
     directory, state, calls = scripts
-    (directory / "qwen38-start").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(2)\n")
-    (directory / "qwen38-stop").write_text(
+    (directory / "qwen4-start").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(2)\n")
+    (directory / "qwen4-stop").write_text(
         f"#!{sys.executable}\n{stop_body}" if stop_body else "#!/missing-skybox-stop-interpreter\n")
     helper = timed_helper(scripts, monkeypatch)
     first = helper.run_action("start")
@@ -346,9 +380,9 @@ def test_failed_cleanup_persists_barrier_and_blocks_next_start_until_reconciled(
     assert "Wiederherstellung" in second["error"]
     assert not calls.exists()
     # Successful reconciliation removes the barrier before dispatching the request.
-    (directory / "qwen38-stop").write_text(
+    (directory / "qwen4-stop").write_text(
         f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(state)!r}).write_text('stopped')\n")
-    (directory / "qwen38-start").write_text(
+    (directory / "qwen4-start").write_text(
         f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(state)!r}).write_text('running')\n")
     assert fresh.run_action("start")["ok"] is True
     assert not barrier.exists()
@@ -358,7 +392,7 @@ def test_pending_systemd_job_keeps_recovery_barrier(scripts, monkeypatch):
     """Inactive-looking state is insufficient while a queued start may still run."""
     import os
     directory, state, calls = scripts
-    (directory / "qwen38-start").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(2)\n")
+    (directory / "qwen4-start").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(2)\n")
     helper = timed_helper(scripts, monkeypatch)
     monkeypatch.setattr(helper, "handoff_settled", lambda: False)
     first = helper.run_action("start")
@@ -382,7 +416,7 @@ def test_pending_systemd_job_keeps_recovery_barrier(scripts, monkeypatch):
 def test_reconciliation_requires_settled_unit_job_and_container(monkeypatch, job, active, container, expected):
     helper = load_helper()
     def systemctl(command, **kwargs):
-        assert command[:4] == ["systemctl", "--user", "show", "qwen38-ninfer.service"]
+        assert command[:4] == ["systemctl", "--user", "show", "qwen4-strata.service"]
         fields = f"LoadState=loaded\nActiveState={active}\n"
         if job is not None:
             fields += f"Job={job}\n"
@@ -426,7 +460,7 @@ def test_unidentified_or_invalid_barrier_refuses_action_without_dispatch(scripts
 def test_failed_exec_does_not_leave_unrecoverable_barrier(scripts, monkeypatch):
     import os
     directory, state, calls = scripts
-    script = directory / "qwen38-start"
+    script = directory / "qwen4-start"
     script.write_text('#!/missing-skybox-test-interpreter\n')
     helper = timed_helper(scripts, monkeypatch)
     result = helper.run_action("start")

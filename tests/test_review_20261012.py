@@ -23,15 +23,15 @@ def load(name):
     return module
 
 
-@pytest.mark.parametrize("container,props,want", [
+@pytest.mark.parametrize("container,health,want", [
     ("", None, "failed"),
     ("exited", None, "failed"),
-    ("running", {"is_sleeping": True}, "sleeping"),
-    ("running", {"is_sleeping": False}, "running"),
+    ("running", {"loaded": False}, "sleeping"),
+    ("running", {"loaded": True}, "running"),
     ("running", None, "running"),
     (None, None, "unknown"),
 ])
-def test_active_oneshot_uses_container_liveness(monkeypatch, container, props, want):
+def test_active_oneshot_uses_container_liveness(monkeypatch, container, health, want):
     helper = load("qwen_control")
 
     def run(command, **kwargs):
@@ -39,12 +39,12 @@ def test_active_oneshot_uses_container_liveness(monkeypatch, container, props, w
             return subprocess.CompletedProcess(command, 0,
                 "LoadState=loaded\nActiveState=active\nSubState=exited\n", "")
         assert command[0] == "docker"
-        assert "^/qwen38-ninfer$" in " ".join(command)
+        assert "^/qwen4-strata$" in " ".join(command)
         return subprocess.CompletedProcess(command, 1 if container is None else 0,
             "" if container is None else container + "\n", "")
 
     monkeypatch.setattr(helper.subprocess, "run", run)
-    monkeypatch.setattr(helper, "fetch_props", lambda: props)
+    monkeypatch.setattr(helper, "fetch_health", lambda: health)
     assert helper.qwen_status()["state"] == want
 
 

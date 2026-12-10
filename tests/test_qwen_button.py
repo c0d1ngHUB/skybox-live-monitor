@@ -36,7 +36,7 @@ def test_qwen_button_executes_start_stop_handles_failure_and_blocks_duplicate_cl
                       f"if Path({str(state)!r}).read_text()=='active':print('running')\n")
     docker.chmod(0o755)
     for action, target in [("start", "active"), ("stop", "inactive")]:
-        script = commands / f"qwen38-{action}"
+        script = commands / f"qwen4-{action}"
         script.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nimport sys,time\n"
                           f"with Path({str(calls)!r}).open('a') as f:f.write({action!r}+'\\n')\n"
                           "time.sleep(0.5)\n"
@@ -57,15 +57,15 @@ Item {{
             verify(button !== null)
             verify(button.enabled)
             // Status symbol + caps label, same vocabulary as the service rows.
-            compare(button.text, "○ QWEN 3.8 STARTEN")
+            compare(button.text, "○ QWEN 4 STARTEN")
             mouseClick(button)
-            verify(button.text.indexOf("◐ QWEN 3.8 STARTET") === 0, button.text)
+            verify(button.text.indexOf("◐ QWEN 4 STARTET") === 0, button.text)
             verify(control.actionBusy)
             verify(!button.enabled)
             mouseClick(button)
             tryCompare(control, "actionBusy", false, 10000)
             verify(control.modelOn, "The actual helper must report Qwen ON")
-            compare(button.text, "● QWEN 3.8 STOPPEN")
+            compare(button.text, "● QWEN 4 STOPPEN")
             button.forceActiveFocus()
             keyClick(Qt.Key_Space)
             tryCompare(control, "qwenState", "stopped", 10000)
