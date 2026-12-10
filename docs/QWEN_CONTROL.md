@@ -100,10 +100,16 @@ instead of absent.
 
 ### Whole-start rollback and controller timeouts
 
-If a start or readiness check fails, `qwen4-start` stops the unit and verifies that
-the container has disappeared before returning `1`. There is no local Hindsight
-backend to restore. Exit 75 is reserved for `qwen4-stop`'s unresolved cleanup; the
-start script itself does not use it.
+`qwen4-start` has no rollback of its own. When `systemctl --user start` fails it
+prints the unit status and returns `1`. A failed `ExecStart` makes systemd run the
+unit's `ExecStopPost` (`docker rm -f qwen4-strata`) and leaves the unit `failed`,
+which the button reports as a failed start (measured on this host's systemd 257
+with a throwaway oneshot unit). The next start removes a leftover container first
+(wrapper) and resets an active unit whose container is gone (`qwen4-start`). If
+only the readiness wait of `qwen4-start` runs out while the unit is active, the
+button still reads ON only with a confirmed running container, and Stop stays
+available. There is no local Hindsight backend to restore. Exit 75 is reserved for
+`qwen4-stop`'s unresolved cleanup; the start script itself does not use it.
 
 The controller owns an isolated process group for each action. On timeout it
 terminates the group, runs the existing stop handoff under the same user lock,
@@ -113,8 +119,8 @@ unfinished cleanup; status polling only reads that marker. A retry first
 reconciles the previous action before dispatching the requested operation.
 Recovery always runs plain `qwen4-stop`; a `restore_hindsight` field left in a
 marker by an older version is ignored, and `qwen4-stop` rejects arguments
-(exit 64). `qwen4-stop` prints the resulting unit state and does not touch the
-gateway, so recovery after a start that never reached the gateway is not locked.
+(exit 64). `qwen4-stop` prints the resulting unit state and depends on no gateway,
+so recovery also works after a start that failed early.
 `qwen4-stop` reserves exit 75 for an unresolved cleanup; the controller retains
 its barrier for that result even when the script returned before the timeout.
 
