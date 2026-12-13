@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -eu
+if (( $# )); then exit 64; fi
+unit=qwen4-basalt.service
+systemctl --user stop "$unit" || exit 75
+[[ $(systemctl --user show "$unit" -p ActiveState --value) == inactive ]] || exit 75
+[[ $(systemctl --user show "$unit" -p MainPID --value) == 0 ]] || exit 75

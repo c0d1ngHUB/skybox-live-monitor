@@ -100,7 +100,7 @@ Memory figures use one unit family everywhere (GiB / MiB).
   The standalone `hindsight_observation_health.py` CLI and separate job-status
   display are unaffected.
 - Manual **Qwen 4 start/stop button** in the KI-DIENSTE (AI services) header. It reads the
-  real Qwen 4 Strata unit `qwen4-strata.service` (not the always-on gateway), treats a
+  real Qwen 4 Abliterated SC117 Basalt unit `qwen4-basalt.service` (not the always-on gateway), treats a
   server with an unloaded model (`/health` `loaded: false`) as still ON, and calls the
   existing `~/.local/bin/qwen4-start` / `qwen4-stop` scripts for the Blackwell GPU
   handoff. The button is disabled while switching or when status is unknown; failures

@@ -26,12 +26,8 @@ TERMINATE_GRACE = 2.0
 KILL_GRACE = 2.0
 LOCAL_OPENER = build_opener(ProxyHandler({}))
 
-# The one Qwen 4 build behind this button. The wrapper ~/.local/bin/qwen4-strata
-# pins family qwen4-35b-a3b and build Balanced; qwen4-strata.service starts that
-# wrapper. The engine's /health reports the served model ID, so drift becomes
-# visible in the tooltip.
-PINNED_MODEL_ID = "qwen4-35b-a3b-balanced"
-PINNED_MODEL_LABEL = "Qwen 4 35B A3B · Strata Balanced"
+PINNED_MODEL_ID = "qwen4-sc117-basalt"
+PINNED_MODEL_LABEL = "Qwen 4 35B A3B · Abliterated SC117 · Basalt NVFP4"
 
 
 class ScriptLaunchError(OSError):
@@ -41,7 +37,7 @@ class ScriptLaunchError(OSError):
 def fetch_health() -> dict | None:
     """/health neither wakes the model nor keeps it alive; unloaded is still ON."""
     try:
-        with LOCAL_OPENER.open("http://127.0.0.1:11443/health", timeout=PROBE_TIMEOUT) as response:
+        with LOCAL_OPENER.open("http://127.0.0.1:11444/health", timeout=PROBE_TIMEOUT) as response:
             payload = json.loads(response.read().decode("utf-8"))
         return payload if isinstance(payload, dict) else None
     except (URLError, HTTPException, OSError, ValueError):
@@ -64,22 +60,6 @@ def pinned_model_note(health: dict | None) -> str:
     return line
 
 
-def container_state() -> str | None:
-    """An empty successful list means absent; query failures remain unknown."""
-    try:
-        result = subprocess.run(
-            ["docker", "container", "ls", "--all", "--filter", "name=^/qwen4-strata$",
-             "--format", "{{.State}}"],
-            capture_output=True, text=True, timeout=PROBE_TIMEOUT, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    state = result.stdout.strip()
-    return state if state in {"", "created", "running", "paused", "restarting", "removing", "exited", "dead"} else None
-
-
 def recovery_barrier() -> Path:
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or (Path.home() / ".cache/skybox-live-monitor"))
     return runtime / "skybox-qwen-control.recovery.json"
@@ -91,7 +71,7 @@ def qwen_status() -> dict:
         return {"state": "failed", "detail": "Qwen-Wiederherstellung erforderlich; tatsächlicher Modellzustand nicht bestätigt. Erneut versuchen."}
     try:
         result = subprocess.run(
-            ["systemctl", "--user", "show", "qwen4-strata.service",
+            ["systemctl", "--user", "show", "qwen4-basalt.service",
              "--property=LoadState,ActiveState,SubState"],
             capture_output=True, text=True, timeout=PROBE_TIMEOUT, check=False,
         )
@@ -99,7 +79,7 @@ def qwen_status() -> dict:
         return {"state": "unknown", "detail": "Qwen-Dienstzustand nicht lesbar."}
     props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     if props.get("LoadState") == "not-found":
-        return {"state": "unavailable", "detail": "qwen4-strata.service ist nicht installiert."}
+        return {"state": "unavailable", "detail": "qwen4-basalt.service ist nicht installiert."}
     if result.returncode != 0 or props.get("LoadState") != "loaded":
         return {"state": "unknown", "detail": "Qwen-Dienstzustand nicht lesbar."}
     state = {
@@ -114,14 +94,12 @@ def qwen_status() -> dict:
     }[state]
     model = None
     if state == "running":
-        engine = container_state()
-        if engine is None:
-            return {"state": "unknown", "detail": "Qwen-Containerzustand nicht lesbar."}
-        if engine != "running":
-            return {"state": "failed", "detail": "Qwen-Container läuft nicht; Start erneut versuchen."}
         model = fetch_health()
         if model is None:
             detail = "Qwen-Dienst ist aktiv; Modell-API noch nicht erreichbar."
+        elif model.get("loading") is True:
+            state = "starting"
+            detail = "Qwen wird geladen."
         elif model.get("loaded") is False:
             state = "sleeping"
             detail = "Qwen ist eingeschaltet und entladen (Leerlauf); die nächste Anfrage lädt das Modell."
@@ -129,11 +107,11 @@ def qwen_status() -> dict:
 
 
 def handoff_settled() -> bool:
-    """A stop must finish its unit job and leave no live model container."""
+    """A stop must finish its unit job and leave no live Basalt process."""
     try:
         result = subprocess.run(
-            ["systemctl", "--user", "show", "qwen4-strata.service",
-             "--property=LoadState,ActiveState,Job"],
+            ["systemctl", "--user", "show", "qwen4-basalt.service",
+             "--property=LoadState,ActiveState,Job,MainPID"],
             capture_output=True, text=True, timeout=PROBE_TIMEOUT, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -142,7 +120,7 @@ def handoff_settled() -> bool:
     return (result.returncode == 0 and props.get("LoadState") == "loaded"
             and props.get("ActiveState") in {"inactive", "failed"}
             and props.get("Job") in {"", "0"}
-            and container_state() == "")
+            and props.get("MainPID") == "0")
 
 
 def group_is_live(pgid: int) -> bool:

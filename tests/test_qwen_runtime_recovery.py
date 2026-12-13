@@ -30,13 +30,13 @@ from pathlib import Path
 p=Path({str(state)!r});s=json.loads(p.read_text());args=sys.argv[1:]
 verb=next((a for a in args if a in ('is-active','start','stop','status','show')),None)
 unit=next((a for a in args if a.endswith('.service')),'')
-key={{'qwen38-ninfer.service':'engine','qwen38-gateway.service':'gateway','qwen4-strata.service':'engine'}}.get(unit)
+key={{'qwen38-ninfer.service':'engine','qwen38-gateway.service':'gateway','qwen4-basalt.service':'engine'}}.get(unit)
 s['calls'].append([verb,unit]);rc=0
 if verb=='is-active':
  value=s.get(key,'unknown')
  print(value);rc=0 if value=='active' else 3
 elif verb=='show':
- print('LoadState=loaded\\nActiveState='+s.get(key,'unknown')+'\\nSubState=dead\\nJob=0')
+ print('LoadState=loaded\\nActiveState='+s.get(key,'unknown')+'\\nSubState=dead\\nMainPID=0\\nJob=0')
 elif verb=='start':
  if key=='engine' and s['engine']!='active':
   s['engine']='failed' if s['failure']=='engine' else 'active'
@@ -89,7 +89,7 @@ if s['engine']=='active' or s['failure']=='container':print('running')
 
 def no_local_backend_touched(calls):
     """Hindsight runs on Ollama Cloud: only the Qwen engine and gateway exist."""
-    return all(unit in ('', 'qwen38-ninfer.service', 'qwen38-gateway.service', 'qwen4-strata.service') for _verb, unit in calls)
+    return all(unit in ('', 'qwen38-ninfer.service', 'qwen38-gateway.service', 'qwen4-basalt.service') for _verb, unit in calls)
 
 
 def load_controller(timeout):
