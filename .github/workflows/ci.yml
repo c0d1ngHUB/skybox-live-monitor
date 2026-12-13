@@ -15,13 +15,14 @@ jobs:
     container: debian:trixie
     env:
       SKYBOX_REQUIRE_QML: "1"
+      SKYBOX_REQUIRE_PG: "1"
       QT_QPA_PLATFORM: offscreen
     steps:
       - name: Install test and Qt 6 Plasma dependencies
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates git python3 python3-pytest python3-dbus python3-gi nodejs dbus-daemon \
+            ca-certificates git postgresql-17 python3 python3-pytest python3-dbus python3-gi nodejs dbus-daemon \
             qt6-declarative-dev-tools qml6-module-qttest \
             qml6-module-qtquick qml6-module-qtquick-window \
             qml6-module-qtquick-layouts qml6-module-qtqml-workerscript \
@@ -36,7 +37,10 @@ jobs:
       - name: Check Python helper syntax
         run: python3 -m py_compile contents/code/*.py
       - name: Check runtime shell syntax
-        run: bash -n runtime/qwen38-start runtime/qwen38-stop
+        run: |
+          for script in runtime/qwen*-start runtime/qwen*-stop; do
+            bash -n "$script" || exit 1
+          done
       - name: Run Python and required QML regression tests
         run: runuser -u skybox-test -- python3 -m pytest -q -p no:cacheprovider
       - name: Reject unsafe QML layout positioning

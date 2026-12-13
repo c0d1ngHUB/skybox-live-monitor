@@ -90,6 +90,16 @@ Item {{
             compare(control.qwenState, "stopped")
             verify(button.enabled)
             verify(control.toolTipText.indexOf(control.errorMessage) >= 0)
+            // A failed start may leave an active unit loading indefinitely.
+            control.activeCommand = "loading-status"
+            control.activeOperation = "status"
+            control.handleData("loading-status", {{"stdout": '{{"state":"loading"}}', "exit code": 0}})
+            verify(button.enabled)
+            verify(button.text.indexOf("STOPPEN") >= 0)
+            mouseClick(button)
+            compare(control.activeOperation, "stop")
+            tryCompare(control, "actionBusy", false, 10000)
+            compare(control.qwenState, "stopped")
             // A disconnected older request must not overwrite current truth.
             control.qwenState = "running"
             control.handleData("old disconnected command", {{"stdout": '{{"state":"stopped"}}', "exit code": 0}})
@@ -110,7 +120,7 @@ Item {{
     assert result.returncode == 0, result.stdout + result.stderr
     # A duplicate click must not start a second Qwen load; keyboard stop must
     # select the stop script, not merely paint an OFF label.
-    assert calls.read_text().splitlines() == ["start", "stop", "start"]
+    assert calls.read_text().splitlines() == ["start", "stop", "start", "stop"]
 
 
 def test_tooltip_no_longer_promises_a_hindsight_handback():

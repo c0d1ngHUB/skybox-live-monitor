@@ -75,8 +75,12 @@ Memory figures use one unit family everywhere (GiB / MiB).
   a completed service poll; root disk capacity comes exclusively from the same
   statvfs reading as its used/free values
 - The Hindsight status card shows running and queued consolidation **jobs**, not
-  fact counts. It polls the local operations API across all visible banks every
-  15 seconds. An incomplete or failed poll shows **KEINE DATEN**, not zero jobs.
+  fact counts. Every 15 seconds it reads all banks in one read-only PostgreSQL
+  snapshot. Missing pg0 configuration or a failed query shows **KEINE DATEN**,
+  never zero jobs. Install `hindsight_db.py` alongside `ai_services_status.py`.
+  The helper uses the local pg0 instance `hindsight-embed-hermes` on loopback
+  and its `psql` or the one on PATH. Overrides: `PG0_HOME`, `HINDSIGHT_PG0_INSTANCE`,
+  `HINDSIGHT_DB_SCHEMA`, `SKYBOX_PSQL`.
 - **HINDSIGHT QUALITÄT** shows the latest answer-quality benchmark of the Hindsight
   bank, e.g. `RICHTIG 38/52 · BELEGE 41/52 · VERALTET 4/20 · ENTHALTUNG 7/8` and
   the local date/time of the last successful check. RICHTIG counts fully correct
@@ -103,7 +107,8 @@ Memory figures use one unit family everywhere (GiB / MiB).
   real Qwen 4 Abliterated SC117 Basalt unit `qwen4-basalt.service` (not the always-on gateway), treats a
   server with an unloaded model (`/health` `loaded: false`) as still ON, and calls the
   existing `~/.local/bin/qwen4-start` / `qwen4-stop` scripts for the Blackwell GPU
-  handoff. The button is disabled while switching or when status is unknown; failures
+  handoff. After a start error an active but still loading model can be stopped.
+  The button is disabled while switching or when status is unknown; failures
   are visible on the button and explained in its tooltip. Stopping interrupts Qwen
   requests and frees the GPU; the persistent gateway and every other GPU holder stay
   untouched, and no boot setting is changed.

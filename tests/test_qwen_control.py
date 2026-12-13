@@ -27,6 +27,7 @@ def load_helper():
     ("loaded", "active", {"loaded": False}, "sleeping"),
     ("loaded", "active", {"loaded": True}, "running"),
     ("loaded", "active", None, "running"),
+    ("loaded", "active", {"loading": True, "loaded": False}, "loading"),
     ("loaded", "activating", None, "starting"),
     ("loaded", "deactivating", None, "stopping"),
     ("loaded", "failed", None, "failed"),

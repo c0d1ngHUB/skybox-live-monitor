@@ -98,7 +98,7 @@ def qwen_status() -> dict:
         if model is None:
             detail = "Qwen-Dienst ist aktiv; Modell-API noch nicht erreichbar."
         elif model.get("loading") is True:
-            state = "starting"
+            state = "loading"
             detail = "Qwen wird geladen."
         elif model.get("loaded") is False:
             state = "sleeping"
