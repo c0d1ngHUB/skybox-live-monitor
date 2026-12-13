@@ -24,7 +24,7 @@ def load(name):
 
 
 @pytest.mark.parametrize("health,want", [
-    ({"loaded": False, "loading": True}, "starting"),
+    ({"loaded": False, "loading": True}, "loading"),
     ({"loaded": False}, "sleeping"),
     ({"loaded": True}, "running"),
     (None, "running"),

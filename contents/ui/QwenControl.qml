@@ -27,14 +27,14 @@ Item {
     property int requestId: 0
     property double lastStatusMs: 0
     readonly property string helperPath: decodeURIComponent(Qt.resolvedUrl("../code/qwen_control.py").toString().replace(/^file:\/\//, ""))
-    readonly property bool modelOn: qwenState === "running" || qwenState === "sleeping"
+    readonly property bool modelOn: qwenState === "running" || qwenState === "sleeping" || qwenState === "loading"
     readonly property bool canToggle: !actionBusy && (modelOn || qwenState === "stopped" || qwenState === "failed")
     readonly property bool inTransition: actionBusy || qwenState === "starting" || qwenState === "stopping"
     readonly property bool showsError: errorMessage.length > 0 || qwenState === "failed"
     // Same state vocabulary as the service rows: ● läuft, ○ aus, ◐ wechselt,
     // ▲ Fehler, ✕ fehlt, ? unbekannt. The symbol carries the state, the colour
     // only repeats it.
-    readonly property string stateSymbol: inTransition ? "◐"
+    readonly property string stateSymbol: (inTransition || qwenState === "loading") ? "◐"
         : qwenState === "unavailable" ? "✕"
         : qwenState === "unknown" ? "?"
         : showsError ? "▲"
@@ -87,7 +87,7 @@ Item {
         var completedOperation = activeOperation
         var payload = null
         try { payload = JSON.parse(stdoutBuffer.trim()) } catch (error) { payload = null }
-        var knownStates = ["running", "sleeping", "stopped", "starting", "stopping", "failed", "unavailable", "unknown"]
+        var knownStates = ["running", "sleeping", "loading", "stopped", "starting", "stopping", "failed", "unavailable", "unknown"]
         var valid = payload !== null && knownStates.indexOf(payload.state) >= 0
         qwenState = valid ? payload.state : "unknown"
         detail = valid ? String(payload.detail || "") : "Qwen-Dienstzustand nicht lesbar."
