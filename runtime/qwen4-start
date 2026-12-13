@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -eu
+if (( $# )); then exit 64; fi
+unit=qwen4-basalt.service
+systemctl --user start "$unit"
+deadline=$((SECONDS + 600))
+while systemctl --user is-active --quiet "$unit"; do
+    if python3 - <<'PY'
+import json
+from http.client import HTTPException, HTTPConnection
+import sys
+
+try:
+    conn = HTTPConnection("127.0.0.1", 11444, timeout=3)
+    conn.request("GET", "/health")
+    response = conn.getresponse()
+    data = json.load(response)
+    if (response.status == 200 and data.get("service") == "basalt"
+            and data.get("model") == "qwen4-sc117-basalt"
+            and data.get("status") == "ok" and data.get("loading") is False):
+        sys.exit(0)
+except (HTTPException, OSError, ValueError):
+    pass
+sys.exit(1)
+PY
+    then exit 0; fi
+    (( SECONDS < deadline )) || break
+    sleep 2
+done
+echo 'Basalt SC117 nicht bereit; Dienst und freien Blackwell-Speicher prüfen.' >&2
+exit 1

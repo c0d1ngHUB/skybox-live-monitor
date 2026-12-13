@@ -23,25 +23,19 @@ def load(name):
     return module
 
 
-@pytest.mark.parametrize("container,health,want", [
-    ("", None, "failed"),
-    ("exited", None, "failed"),
-    ("running", {"loaded": False}, "sleeping"),
-    ("running", {"loaded": True}, "running"),
-    ("running", None, "running"),
-    (None, None, "unknown"),
+@pytest.mark.parametrize("health,want", [
+    ({"loaded": False, "loading": True}, "starting"),
+    ({"loaded": False}, "sleeping"),
+    ({"loaded": True}, "running"),
+    (None, "running"),
 ])
-def test_active_oneshot_uses_container_liveness(monkeypatch, container, health, want):
+def test_active_basalt_uses_health_without_docker(monkeypatch, health, want):
     helper = load("qwen_control")
 
     def run(command, **kwargs):
-        if command[0] == "systemctl":
-            return subprocess.CompletedProcess(command, 0,
-                "LoadState=loaded\nActiveState=active\nSubState=exited\n", "")
-        assert command[0] == "docker"
-        assert "^/qwen4-strata$" in " ".join(command)
-        return subprocess.CompletedProcess(command, 1 if container is None else 0,
-            "" if container is None else container + "\n", "")
+        assert command[:4] == ["systemctl", "--user", "show", "qwen4-basalt.service"]
+        return subprocess.CompletedProcess(command, 0,
+            "LoadState=loaded\nActiveState=active\nSubState=running\n", "")
 
     monkeypatch.setattr(helper.subprocess, "run", run)
     monkeypatch.setattr(helper, "fetch_health", lambda: health)

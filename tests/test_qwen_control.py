@@ -37,13 +37,12 @@ def test_status_uses_qwen4_server_not_the_persistent_gateway(monkeypatch, load, 
     helper = load_helper()
 
     def capture(command, **kwargs):
-        assert "qwen4-strata.service" in command
+        assert "qwen4-basalt.service" in command
         assert "qwen38-gateway.service" not in command
         return subprocess.CompletedProcess(command, 0,
             f"LoadState={load}\nActiveState={active}\nSubState=dead\n", "")
 
     monkeypatch.setattr(helper.subprocess, "run", capture)
-    monkeypatch.setattr(helper, "container_state", lambda: "running")
     monkeypatch.setattr(helper, "fetch_health", lambda: health)
     assert helper.qwen_status()["state"] == want
 
@@ -55,8 +54,8 @@ def test_status_failure_is_unknown_not_stopped(monkeypatch):
     assert helper.qwen_status()["state"] == "unknown"
 
 
-PINNED_ID = "qwen4-35b-a3b-balanced"
-PINNED_LABEL = "Qwen 4 35B A3B · Strata Balanced"
+PINNED_ID = "qwen4-sc117-basalt"
+PINNED_LABEL = "Qwen 4 35B A3B · Abliterated SC117 · Basalt NVFP4"
 
 
 def pinned_status(monkeypatch, active, health):
@@ -64,12 +63,11 @@ def pinned_status(monkeypatch, active, health):
     helper = load_helper()
     monkeypatch.setattr(helper.subprocess, "run", lambda command, **kw: subprocess.CompletedProcess(
         command, 0, f"LoadState=loaded\nActiveState={active}\nSubState=exited\n", ""))
-    monkeypatch.setattr(helper, "container_state", lambda: "running")
     monkeypatch.setattr(helper, "fetch_health", lambda: health)
     return helper.qwen_status()
 
 
-def test_the_pin_is_the_strata_balanced_build():
+def test_the_pin_is_the_basalt_sc117_build():
     helper = load_helper()
     assert helper.PINNED_MODEL_ID == PINNED_ID
     assert helper.PINNED_MODEL_LABEL == PINNED_LABEL
@@ -402,27 +400,28 @@ def test_pending_systemd_job_keeps_recovery_barrier(scripts, monkeypatch):
     assert (Path(os.environ["XDG_RUNTIME_DIR"]) / "skybox-qwen-control.recovery.json").exists()
 
 
-@pytest.mark.parametrize("job,active,container,expected", [
-    ("", "inactive", "", True),
-    ("0", "failed", "", True),
-    ("0", "inactive", "created", False),
-    ("0", "inactive", "exited", False),
-    ("73", "inactive", "", False),
-    ("0", "activating", "", False),
+@pytest.mark.parametrize("job,active,pid,expected", [
+    ("", "inactive", "0", True),
+    ("0", "failed", "0", True),
+    ("0", "inactive", "123", False),
+    ("0", "inactive", "", False),
+    ("73", "inactive", "0", False),
+    ("0", "activating", "0", False),
     ("0", "inactive", "running", False),
     ("0", "inactive", None, False),
-    (None, "inactive", "", False),
+    (None, "inactive", "0", False),
 ])
-def test_reconciliation_requires_settled_unit_job_and_container(monkeypatch, job, active, container, expected):
+def test_reconciliation_requires_settled_unit_job_and_pid(monkeypatch, job, active, pid, expected):
     helper = load_helper()
     def systemctl(command, **kwargs):
-        assert command[:4] == ["systemctl", "--user", "show", "qwen4-strata.service"]
+        assert command[:4] == ["systemctl", "--user", "show", "qwen4-basalt.service"]
         fields = f"LoadState=loaded\nActiveState={active}\n"
+        if pid is not None:
+            fields += f"MainPID={pid}\n"
         if job is not None:
             fields += f"Job={job}\n"
         return subprocess.CompletedProcess(command, 0, fields, "")
     monkeypatch.setattr(helper.subprocess, "run", systemctl)
-    monkeypatch.setattr(helper, "container_state", lambda: container)
     assert helper.handoff_settled() is expected
 
 
