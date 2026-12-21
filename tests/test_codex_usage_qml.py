@@ -223,7 +223,7 @@ import ''' + json.dumps((ROOT / 'contents/ui').as_uri()) + '''
 Item {
  id:root; width:860; height:120
  CodexUsage { id:u; width:parent.width; height:implicitHeight; pollingEnabled:false }
- CodexUsage { id:g; y:40; width:parent.width; height:implicitHeight; pollingEnabled:false; poolEntry:"1449ff" }
+ CodexUsage { id:g; y:40; width:parent.width; height:implicitHeight; pollingEnabled:false; poolEntry:"sample-pool-entry" }
  TestCase {
   name:"CodexPool"; when:windowShown
 ''' + GO_PAYLOAD + '''
@@ -231,7 +231,7 @@ Item {
    // The plain row keeps its command; the pool row only adds the quoted entry id.
    var plain = findChild(u, "codexSource").command, pool = findChild(g, "codexSource").command
    verify(/^python3 '[^']*\\/codex_usage\\.py' # skybox-request-0$/.test(plain), plain)
-   compare(pool, plain.replace(" # skybox-request-", " --hermes-pool-entry '1449ff' # skybox-request-"))
+   compare(pool, plain.replace(" # skybox-request-", " --hermes-pool-entry 'sample-pool-entry' # skybox-request-"))
    var t = Date.now() / 1000
    u.nowMs = t * 1000; g.nowMs = t * 1000
    // Unknown: the pool row names the pool, the plain row reads exactly as before.
@@ -244,7 +244,7 @@ Item {
        + "Der Token wird hier nie erneuert; Codex erneuert ihn beim nächsten Aufruf.")
    var tip = g.detailText()
    verify(tip.indexOf("Codex-Nutzung UNBEKANNT: kein Hermes-Pool-Eintrag.") === 0, tip)
-   verify(tip.indexOf("Hermes-Pool (Eintrag 1449ff") >= 0 && tip.indexOf("hermes auth refresh") >= 0, tip)
+   verify(tip.indexOf("Hermes-Pool (Eintrag sample-pool-entry") >= 0 && tip.indexOf("hermes auth refresh") >= 0, tip)
    verify(tip.indexOf("CODEX_HOME") < 0 && tip.indexOf("Codex erneuert") < 0, tip)
    g.payload = {available:false,stamp:t,reason:"token_expired",plan:"go",tone:"unknown",session:null,weekly:null}
    verify(findChild(g, "codexUnknown").text.indexOf("Token abgelaufen") >= 0, findChild(g, "codexUnknown").text)
@@ -254,7 +254,7 @@ Item {
    g.payload = go(t)
    compare(findChild(g, "codexHeading").text, "CODEX GO")
    verify(findChild(g, "codexWeekly").text.indexOf("MONAT 0%") === 0, findChild(g, "codexWeekly").text)
-   verify(g.detailText().indexOf("Hermes-Pool-Eintrag 1449ff") >= 0, g.detailText())
+   verify(g.detailText().indexOf("Hermes-Pool-Eintrag sample-pool-entry") >= 0, g.detailText())
    verify(g.detailText().indexOf("undefined") < 0 && g.detailText().indexOf("null") < 0, g.detailText())
    u.payload = go(t)
    verify(u.detailText().indexOf("Hermes") < 0, u.detailText())
@@ -276,7 +276,7 @@ def test_pool_entry_reaches_the_helper_as_one_shell_quoted_argument(tmp_path):
     args_expression, command_expression = args_match[1], command_match[1]
     helper = tmp_path / 'codex_usage.py'
     helper.write_text('import json, sys\nprint(json.dumps(sys.argv[1:]))\n')
-    for entry in ('', '1449ff', "x' ; touch pwned # $(touch pwned) `touch pwned`"):
+    for entry in ('', 'sample-pool-entry', "x' ; touch pwned # $(touch pwned) `touch pwned`"):
         js = f'''
 const MonitorLogic=require({json.dumps(str(ROOT / 'contents/code/monitor_logic.js'))});
 const usage={{poolEntry:{json.dumps(entry)}}}, scriptPath={json.dumps(str(helper))}, requestId=6;
@@ -298,18 +298,20 @@ def test_poll_interval_is_two_minutes_and_helper_is_wired():
 
 
 def test_codex_and_ollama_rows_keep_their_order_and_layout():
-    """Replace only Magdi's Go row; leave all other rows in place."""
+    """Keep the local Codex, Ollama Cloud and pool rows aligned and in order."""
     text = (ROOT / 'contents/ui/main.qml').read_text()
     block = text[text.index('// --- AI SERVICES section ---'):text.index('// --- SYSTEM LOAD section ---')]
     assert block.count('CodexUsage {') == 2 and block.count('ClaudeUsage {') == 1
     assert block.count('OllamaCloudUsage {') == 1
     order = [block.index(s) for s in ('id: hindsightQualityCard', 'id: claudeUsage', 'id: codexUsage\n',
-                                      'id: ollamaCloudUsage', 'id: codexUsageMarion')]
+                                      'id: ollamaCloudUsage', 'id: codexUsagePool\n')]
     assert order == sorted(order), order
-    assert block.count('poolEntry:') == 1 and 'poolEntry: "e4b59d"' in block
-    assert 'MAGDII' not in block and '1449ff' not in block
+    assert block.count('poolEntry:') == 1
+    assert re.findall(r'accountLabel: "([^"]+)"', block) == ['LOKAL', 'POOL']
     rows = re.findall(r'(?:CodexUsage|OllamaCloudUsage) \{[^}]*\}', block)
-    expected = [('FUSSI', None), (None, None), ('MARION', 'e4b59d')]
+    assert len(rows) == 3
+    assert 'objectName: "codexUsagePool"' in rows[-1]
+    expected = [('LOKAL', None), (None, None), ('POOL', 'e4b59d')]
     for row, (label, entry) in zip(rows, expected):
         assert (f'accountLabel: "{label}"' in row) if label else ('accountLabel:' not in row), row
         assert (f'poolEntry: "{entry}"' in row) if entry else ('poolEntry:' not in row), row
@@ -333,34 +335,34 @@ import ''' + json.dumps((ROOT / 'contents/ui').as_uri()) + '''
 Item {
  id:root; width:860; height:160
  CodexUsage { id:u; width:parent.width; height:implicitHeight; pollingEnabled:false }
- CodexUsage { id:f; y:40; width:parent.width; height:implicitHeight; pollingEnabled:false; accountLabel:"fussi"; headingWidth:180 }
- CodexUsage { id:m; y:80; width:parent.width; height:implicitHeight; pollingEnabled:false; poolEntry:"e4b59d"; accountLabel:"MARION"; headingWidth:180 }
+ CodexUsage { id:local; y:40; width:parent.width; height:implicitHeight; pollingEnabled:false; accountLabel:"lokal"; headingWidth:180 }
+ CodexUsage { id:pool; y:80; width:parent.width; height:implicitHeight; pollingEnabled:false; poolEntry:"sample-pool-entry"; accountLabel:"POOL"; headingWidth:180 }
  TestCase {
   name:"CodexAccount"; when:windowShown
 ''' + GO_PAYLOAD + '''
   function test_account() {
    compare(findChild(u, "codexHeading").width, 130)
-   compare(findChild(f, "codexHeading").width, 180)
+   compare(findChild(local, "codexHeading").width, 180)
    compare(findChild(u, "codexHeading").text, "CODEX")
-   compare(findChild(f, "codexHeading").text, "CODEX · FUSSI")
+   compare(findChild(local, "codexHeading").text, "CODEX · LOKAL")
    var t = Date.now() / 1000
-   u.nowMs = t * 1000; f.nowMs = t * 1000; m.nowMs = t * 1000
+   u.nowMs = t * 1000; local.nowMs = t * 1000; pool.nowMs = t * 1000
    var p = go(t); p.plan = "plus"
-   u.payload = p; f.payload = p; m.payload = p
+   u.payload = p; local.payload = p; pool.payload = p
    compare(findChild(u, "codexHeading").text, "CODEX PLUS")
-   compare(findChild(f, "codexHeading").text, "CODEX PLUS · FUSSI")
-   compare(findChild(m, "codexHeading").text, "CODEX PLUS · MARION")
+   compare(findChild(local, "codexHeading").text, "CODEX PLUS · LOKAL")
+   compare(findChild(pool, "codexHeading").text, "CODEX PLUS · POOL")
    // The heading fits its column in the board font, no elision.
-   var h = findChild(m, "codexHeading")
+   var h = findChild(pool, "codexHeading")
    verify(h.implicitWidth <= h.width, h.implicitWidth + " > " + h.width)
    verify(u.detailText().indexOf("Konto:") < 0, u.detailText())
-   verify(f.detailText().indexOf("Konto: FUSSI · Codex-Anmeldung") >= 0, f.detailText())
-   verify(m.detailText().indexOf("Konto: MARION · Hermes-Pool-Eintrag e4b59d") >= 0, m.detailText())
+   verify(local.detailText().indexOf("Konto: LOKAL · Codex-Anmeldung") >= 0, local.detailText())
+   verify(pool.detailText().indexOf("Konto: POOL · Hermes-Pool-Eintrag sample-pool-entry") >= 0, pool.detailText())
    var none = {available:false,stamp:t,reason:"token_expired",plan:null,tone:"unknown",session:null,weekly:null}
-   m.payload = none; u.payload = none
-   verify(m.detailText().indexOf("Codex-Nutzung MARION UNBEKANNT: Token abgelaufen.") === 0, m.detailText())
+   pool.payload = none; u.payload = none
+   verify(pool.detailText().indexOf("Codex-Nutzung POOL UNBEKANNT: Token abgelaufen.") === 0, pool.detailText())
    verify(u.detailText().indexOf("Codex-Nutzung UNBEKANNT: Token abgelaufen.") === 0, u.detailText())
-   u.payload = null; f.payload = null; m.payload = null
+   u.payload = null; local.payload = null; pool.payload = null
   }
  }
 }

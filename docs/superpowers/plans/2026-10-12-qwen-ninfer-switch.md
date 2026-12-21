@@ -1,10 +1,10 @@
 # Qwen 3.8 → NInfer Engine Switch — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (inline; no subagent dispatch available in this session). Steps use checkbox (`- [x]`) syntax for tracking.
+> Historical implementation record for Qwen 3.8. See [Qwen control](../../QWEN_CONTROL.md) for the current runtime.
 
 **Goal:** Switch the local Qwen3.8-27B serving path from llama.cpp to the NInfer Docker engine, keeping the Skybox "Qwen 3.8 starten/stoppen" button, the priority gateway, and GPU handoff working unchanged.
 
-**Architecture:** A new Docker wrapper (`~/.local/bin/qwen38-ninfer`) plus a new systemd user unit (`qwen38-ninfer.service`, Type=oneshot + RemainAfterExit, disabled at boot) serving on the same port 11437 with the same `/props.is_sleeping` contract. `qwen38-start`/`qwen38-stop` and `qwen_control.py` are re-pointed to the new unit. llma.cpp wrapper/unit are archived; an alias symlink keeps the old unit name resolving to NInfer for unknown consumers (e.g. Hermes Desktop).
+**Architecture:** A new Docker wrapper (`~/.local/bin/qwen38-ninfer`) plus a new systemd user unit (`qwen38-ninfer.service`, Type=oneshot + RemainAfterExit, disabled at boot) serving on the same port 11437 with the same `/props.is_sleeping` contract. `qwen38-start`/`qwen38-stop` and `qwen_control.py` are re-pointed to the new unit. llama.cpp wrapper/unit are archived; an alias symlink keeps the old unit name resolving to NInfer for unknown consumers (e.g. Hermes Desktop).
 
 **Tech Stack:** systemd user units, Docker 26.1.5, bash, Python 3, pytest, Qt Quick (untouched).
 
@@ -31,7 +31,7 @@
 
 **Files:** Create `~/.local/bin/qwen38-ninfer` (bash), `~/.config/systemd/user/qwen38-ninfer.service`.
 
-- [x] Write wrapper: `docker rm -f qwen38-ninfer` → `docker run -d --name qwen38-ninfer --rm --gpus '"device=2"' -p 127.0.0.1:11437:8080 --ulimit memlock=-1 -v /home/m3kky/models/ninfer:/models:ro -v ninfer-cache:/cache <image> serve <artifact> <flags>` → readiness loop: fail fast when container exited; poll `/health`; timeout `QWEN_READY_TIMEOUT` (default 240).
+- [x] Write wrapper: `docker rm -f qwen38-ninfer` → `docker run -d --name qwen38-ninfer --rm --gpus '"device=2"' -p 127.0.0.1:11437:8080 --ulimit memlock=-1 -v "$HOME/models/ninfer":/models:ro -v ninfer-cache:/cache <image> serve <artifact> <flags>` → readiness loop: fail fast when container exited; poll `/health`; timeout `QWEN_READY_TIMEOUT` (default 240).
 - [x] `chmod +x`, `bash -n`.
 - [x] Write unit: Type=oneshot, RemainAfterExit=yes, Environment `QWEN_REQUIRED_FREE_MIB=24000`, ExecStartPre=free-blackwell-for-qwen, ExecStart=wrapper, ExecStop=`-/usr/bin/docker stop --time 60 qwen38-ninfer`, TimeoutStartSec=300, TimeoutStopSec=180, NoNewPrivileges=yes, PrivateTmp=yes, ConditionPathExists (artifact + wrapper), [Install] default.target, disabled.
 - [x] `systemctl --user daemon-reload`; `systemd-analyze --user verify`; `systemctl --user cat qwen38-ninfer.service`.

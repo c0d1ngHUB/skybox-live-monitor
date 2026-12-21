@@ -1,7 +1,7 @@
 # Umbau: Qwen 3.8 von llama.cpp auf NInfer (harter Umstieg)
 
 Datum: 2026-10-12
-Status: Entwurf zur Freigabe
+Status: Historischer Entwurf. Die aktuelle Steuerung ist in [Qwen control](../../QWEN_CONTROL.md) dokumentiert.
 
 ## Ziel
 
@@ -58,7 +58,7 @@ Startet den Container und wartet auf Serving-Readiness.
 - `docker rm -f qwen38-ninfer` (Aufräumen verwaister Container)
 - `docker run -d --name qwen38-ninfer --rm --gpus '"device=2"'
   -p 127.0.0.1:11437:8080 --ulimit memlock=-1
-  -v /home/m3kky/models/ninfer:/models:ro -v ninfer-cache:/cache
+  -v "$HOME/models/ninfer":/models:ro -v ninfer-cache:/cache
   <image>@<digest> serve /models/<artefakt> <flags>`
 - Readiness-Schleife auf `GET /health == 200` mit Timeout (Start ~8 s warm,
   ~60 s kalt) — die Unit-Startzeit muss dazu passen.
@@ -76,14 +76,14 @@ Startet den Container und wartet auf Serving-Readiness.
 [Unit]
 Description=Qwen3.8 27B via NInfer (Blackwell, Docker)
 After=network.target docker.service
-ConditionPathExists=/home/m3kky/models/ninfer/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-DFlash2-ninfer-v3.ninfer
-ConditionPathExists=/home/m3kky/.local/bin/qwen38-ninfer
+ConditionPathExists=%h/models/ninfer/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-DFlash2-ninfer-v3.ninfer
+ConditionPathExists=%h/.local/bin/qwen38-ninfer
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=/home/m3kky/.local/bin/free-blackwell-for-qwen
-ExecStart=/home/m3kky/.local/bin/qwen38-ninfer
+ExecStartPre=%h/.local/bin/free-blackwell-for-qwen
+ExecStart=%h/.local/bin/qwen38-ninfer
 ExecStop=/usr/bin/docker stop --time 60 qwen38-ninfer
 TimeoutStartSec=300
 TimeoutStopSec=180

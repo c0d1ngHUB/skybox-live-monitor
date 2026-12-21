@@ -174,7 +174,7 @@ PlasmoidItem {
     property color orange: "#FF9F43"
     property color warning: "#FFD166"
     property color critical: "#FF6B6B"
-    // Neon green of the HINDSIGHT QUALITÄT row (Markus, 2026-11-26).
+    // Neon green of the HINDSIGHT QUALITÄT row.
     property color neonGreen: "#39FF14"
     // Healthy structure stays quiet; warning and critical states retain full semantic color.
     property color quietBorder: Qt.rgba(0.63, 0.78, 0.85, 0.28)
@@ -576,11 +576,6 @@ PlasmoidItem {
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.bottomMargin: -8; color: root.cyan; opacity: 0.45 }
 
             // --- AI SERVICES section --- (rendered title: KI-DIENSTE)
-            // Status cards, then Hindsight condensation, Claude usage, the
-            // Codex login (FUSSI), Ollama Cloud quota, and the Hermes Codex entry
-            // e4b59d (MARION). Pool entry 23a7fd is the same account
-            // as the Codex login and gets no row of its own. Everything about the
-            // AI stack lives in this block; the host card below is host-only.
             Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 286
@@ -617,7 +612,7 @@ PlasmoidItem {
                             border.color: root.serviceBorderColor(root.hermesGatewayState)
                             Column {
                                 anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                anchors.margins: 8
+                                anchors.margins: 8; anchors.topMargin: 3; anchors.bottomMargin: 3
                                 spacing: 2
                                 Text { text: "GATEWAY"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13; font.bold: true }
                                 Text { text: root.serviceStateLabel(root.hermesGatewayState); color: root.serviceToneColor(root.hermesGatewayState); font.family: "DejaVu Sans Mono"; font.pixelSize: 17; font.bold: true }
@@ -628,7 +623,7 @@ PlasmoidItem {
                                 id: hermesThinkTip
                                 anchors.right: parent.right; anchors.rightMargin: 10
                                 anchors.top: parent.top; anchors.bottom: parent.bottom
-                                anchors.topMargin: 8; anchors.bottomMargin: 8
+                                anchors.topMargin: 3; anchors.bottomMargin: 3
                                 width: Math.max(thinkLabel.implicitWidth, thinkDuration.implicitWidth)
                                 property string sessionLabel: "LÄNGSTE ANTWORT · 24 H"
                                 property string profileHint: root.hermesMaxThinkService.length > 0 ? " · Profil: " + root.hermesMaxThinkService.toLowerCase() : ""
@@ -648,14 +643,14 @@ PlasmoidItem {
                             border.color: root.serviceBorderColor(root.hindsightState)
                             Column {
                                 anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                anchors.margins: 8
+                                anchors.margins: 8; anchors.topMargin: 3; anchors.bottomMargin: 3
                                 spacing: 2
                                 Text { text: "HINDSIGHT"; color: root.muted; font.family: "DejaVu Sans Mono"; font.pixelSize: 13; font.bold: true }
                                 Text { id: hindsightServiceLabel; text: root.serviceStateLabel(root.hindsightState); color: root.serviceToneColor(root.hindsightState); font.family: "DejaVu Sans Mono"; font.pixelSize: 17; font.bold: true }
                             }
                             PlasmaCore.ToolTipArea {
                                 anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right
-                                anchors.margins: 8
+                                anchors.margins: 8; anchors.topMargin: 3; anchors.bottomMargin: 3
                                 width: Math.max(0, parent.width - hindsightServiceLabel.implicitWidth - 28)
                                 mainText: "Konsolidierungsaufträge aller lokalen Hindsight-Banken · Abfrage alle 15 s."
                                 subText: root.hindsightConsolidation
@@ -705,7 +700,7 @@ PlasmoidItem {
                     }
                     CodexUsage {
                         id: codexUsage
-                        accountLabel: "FUSSI"
+                        accountLabel: "LOKAL"
                         width: parent.width
                         headingWidth: 180
                         ink: root.ink
@@ -729,10 +724,10 @@ PlasmoidItem {
                     }
                     // Hermes credential-pool account: read only, never refreshed.
                     CodexUsage {
-                        id: codexUsageMarion
-                        objectName: "codexUsageMarion"
+                        id: codexUsagePool
+                        objectName: "codexUsagePool"
                         poolEntry: "e4b59d"
-                        accountLabel: "MARION"
+                        accountLabel: "POOL"
                         width: parent.width
                         headingWidth: 180
                         ink: root.ink
