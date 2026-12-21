@@ -1,7 +1,7 @@
 # Skybox review fixes implementation plan
 
 **Goal:** Fix all six findings in the approved 28/29 October review, preserve the existing five-second GPU history fix, commit, merge through protected Forgejo main and deploy locally.
-**Spec:** /home/m3kky/Documents/Codex/2026-10-28/ka/outputs/skybox-live-monitor-review.md; user authorization: alles fixen, comitten, mergen und deployen.
+**Source:** Local Skybox Live Monitor review dated 2026-10-28. This plan records the work and checklist state at the time.
 **Architecture:** Keep the existing Python/JS/QML boundaries. Version the changed runtime start/stop scripts with the widget, reconcile failures under the controller lock, represent unavailable metrics explicitly, and maintain a bounded elapsed-time history.
 **Tech stack:** Python3, POSIX process groups, bash/systemd, JavaScript, Qt6/QML, pytest, Forgejo CI.
 

@@ -27,7 +27,7 @@ Rectangle {
     // Codex login in $CODEX_HOME/auth.json. Only the id is passed on; the
     // helper owns the pool's provider key.
     property string poolEntry: ""
-    // Short account name shown after the plan (e.g. "CODEX PLUS · MARION"), so
+    // Short account name shown after the plan (e.g. "CODEX PLUS · POOL"), so
     // several Codex rows stay distinguishable. Never an e-mail address.
     property string accountLabel: ""
     // Heading column width; main.qml widens it for every usage row alike so the
